@@ -1,0 +1,105 @@
+package qupath.lib.extension.tilereview;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+import javax.imageio.ImageIO;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class TestTileReview {
+
+	/** Two columns, one row: a kept tile with ink, and background. */
+	private static void write(Path dir, int format) throws IOException {
+		Files.writeString(dir.resolve("manifest.json"), """
+				{"format": %d, "slide": "a.svs", "width": 1900, "height": 1000, "tile_px": 1000,
+				 "image_px": 224, "columns": 2, "rows": 1,
+				 "filters": {"mask_background": false, "min_he_fraction": 0.2, "max_white": null, "tile_quality": null},
+				 "stain": {"rbc": "raw"}}
+				""".formatted(format));
+		Files.writeString(dir.resolve("tiles.csv"), """
+				col,row,x,y,status,ink,rbc,glass,white,normalised,colour_change,he_fraction
+				0,0,0,0,kept,0.25,0.02,0.1,0.3,1.0,12.0,0.5
+				1,0,1000,0,background: bright,,,,,,,
+				""");
+		ImageIO.write(new BufferedImage(64, 32, BufferedImage.TYPE_3BYTE_BGR), "png", dir.resolve("overview.png").toFile());
+		writeZip(dir.resolve("final.zip"), "0_0.jpg", "jpg", BufferedImage.TYPE_3BYTE_BGR);
+		writeZip(dir.resolve("masks.zip"), "0_0.png", "png", BufferedImage.TYPE_BYTE_GRAY);
+	}
+
+	private static void writeZip(Path file, String name, String format, int type) throws IOException {
+		try (var zip = new ZipOutputStream(Files.newOutputStream(file))) {
+			zip.putNextEntry(new ZipEntry(name));
+			var img = new BufferedImage(224, 224, type);
+			if (type == BufferedImage.TYPE_BYTE_GRAY)
+				img.getRaster().setSample(0, 0, 0, SlideReview.INK | SlideReview.GLASS);
+			ImageIO.write(img, format, zip);
+		}
+	}
+
+	@Test
+	void readsReview(@TempDir Path dir) throws IOException {
+		write(dir, 1);
+		try (var review = new SlideReview(dir)) {
+			assertEquals(2, review.tiles.size());
+			assertEquals(1, review.counts.get("kept"));
+			assertEquals(32, review.overviewTilePx());
+			var kept = review.tileAt(999.9, 10);
+			assertEquals("kept", kept.status());
+			assertTrue(kept.hasImage());
+			assertEquals("background: bright", review.tileAt(1000, 10).status());
+			assertFalse(review.tileAt(1000, 10).hasImage());
+			assertNull(review.tileAt(-1, 10));
+			assertNull(review.tileAt(10, 1000));
+			assertEquals(224, review.readFinal(kept).getWidth());
+			// The bits must come through as written, without any colour conversion
+			assertEquals(5, review.readMask(kept).getRaster().getSample(0, 0, 0));
+			assertEquals(0, review.readMask(kept).getRaster().getSample(1, 0, 0));
+
+			var text = TileWindow.describe(review, kept);
+			assertTrue(text.contains("Ink set to white: 25.0%"), text);
+			assertTrue(text.contains("H&E colour: 50.0% (at least 20.0%)"), text);
+		}
+	}
+
+	@Test
+	void refusesOtherFormats(@TempDir Path dir) throws IOException {
+		write(dir, 2);
+		assertThrows(IOException.class, () -> new SlideReview(dir));
+	}
+
+	@Test
+	void filters(@TempDir Path dir) throws IOException {
+		write(dir, 1);
+		try (var review = new SlideReview(dir)) {
+			var kept = review.tiles.get(0);
+			var background = review.tiles.get(1);
+			var filter = new TileFilter();
+			assertFalse(filter.shows(kept));
+			filter.statuses.add("kept");
+			filter.statuses.add("background: bright");
+			assertTrue(filter.shows(kept));
+			assertTrue(filter.shows(background));
+			filter.changes.add(TileFilter.Change.INK);
+			assertTrue(filter.shows(kept));
+			assertFalse(filter.shows(background));
+			filter.changes.clear();
+			// Background was never processed, which is not the same as "not normalised"
+			filter.changes.add(TileFilter.Change.NOT_NORMALISED);
+			assertFalse(filter.shows(kept));
+			assertFalse(filter.shows(background));
+		}
+	}
+
+}

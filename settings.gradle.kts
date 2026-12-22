@@ -62,6 +62,9 @@ include("qupath-extension-script-editor")
 include("qupath-extension-openslide")
 include("qupath-extension-bioformats")
 
+// Review of STAMP tile preprocessing (only in this fork)
+include("qupath-extension-tile-review")
+
 // Support JavaFX dependency override
 // This can be used to create a build for older versions of macOS
 dependencyResolutionManagement {
