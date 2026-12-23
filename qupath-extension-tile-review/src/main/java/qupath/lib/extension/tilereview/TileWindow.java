@@ -544,8 +544,9 @@ class TileWindow {
 		var out = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
 		var g = out.createGraphics();
 		double scale = VIEW * zoom / base.getWidth();
-		// Far in, every pixel of the picture should be seen as it is
-		g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, scale >= 3
+		// Far in, every pixel of the model's picture should be seen as it is. The slide itself is smoothed:
+		// its pixels are finer than those of the marks, and cells are easier to recognise without blocks
+		g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, scale >= 3 && base != loaded.full
 				? java.awt.RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR
 				: java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
 		g.translate(-viewX * VIEW * zoom, -viewY * VIEW * zoom);
