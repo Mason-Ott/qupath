@@ -21,8 +21,10 @@ Colour slides without an image type are set to H&E, so QuPath doesn't ask. To pr
 python scripts/export_tile_review.py --config cfg.yaml --out-dir ~/tile-reviews --all
 ```
 
-**Compare** the processed tiles with the slide below them: drag the curtain, fade them, or hold the
-button (or the `` ` `` key) to see the raw slide. **Tiles by result** has a count per result, and hides or
+**Compare** the processed tiles with the slide below them: **Raw** shows the slide alone, **Processed** the tiles
+over it, and **Split** the raw slide left of a line and the processed tiles right of it: drag the line or its handle.
+The `` ` `` key switches to the raw slide and back. **Fade** makes the processed tiles see-through. Sharp tile
+pictures load as you zoom in; **Stop** leaves the ones not loaded yet blurry, and **Load** goes on. **Tiles by result** has a count per result, and hides or
 shows those tiles. **Only tiles with any of these** narrows them down to tiles with ink, red blood cells,
 and so on. With the Move tool, click a tile to see every step side by side. The left and
 right arrow keys change the step; up and down go to the previous and next tile shown.
@@ -75,3 +77,36 @@ To score other rules against the same marks, export the slides with another conf
 ```
 python scripts/score_tile_rules.py --reviews new-reviews/ --corrections ~/tile-reviews/corrections
 ```
+
+## Comparing two slides
+
+Drag a slide onto the **right half** of the viewer to compare it with the slide there; onto the left half it replaces
+it, as usual. The viewer shows which half does what while you drag. **Compare with another slide...** in the **Compare
+slides** tab does the same. The tile review is off while two slides are compared, and comes back when the other slide
+is closed.
+
+The second slide opens next to the first, and its tissue is found on the first: anywhere on the slide, turned by any
+angle or mirrored, piece of tissue by piece. From then on, moving or zooming either slide moves the other to the same
+place of the tissue, turned the same way, and a yellow cross shows where the mouse is on the other slide. If they don't
+line up by themselves, turn off **Linked**, move one slide by hand until both show the same place, and turn it on
+again; this also fixes a line-up that is a little off. Dropping another slide on either viewer puts it in place of that
+slide, and the two are lined up again.
+
+**How alike** gives a score out of 100 and what it most likely means, with what it is made of:
+
+- **Layout**: where one slide's tissue lies on the other, how far it is turned, mirrored or not, in how many pieces, and
+  how much of each slide's tissue was lined up.
+- **Tissue structure**: how alike the outline of the tissue (20 of the 100) and the glands (30) are once lined up.
+- **Stain colour**: how far apart the haematoxylin and eosin colours are, and how strong each is. Slides stained in
+  the same lab are alike whatever the tissue, so this counts for 10 only.
+- **Cells**: the cells compared at 12 places spread over the tissue both share (40).
+- **Scan details**: size, pixel size, magnification, scanner and when it was scanned, from the slide files. File names
+  in the files' descriptions are never shown.
+
+On three pairs of slides: one slide scanned twice scored 96 ("the same section"), two sections of one block 40 ("the
+same tissue, but another section"), and two different polyps 24 ("probably different tissue"). The same section
+scanned twice has cells over 0.9 alike, another section under 0.1. Few pairs were measured, so treat the numbers as a
+guide.
+
+**Same section here?** compares the cells in the middle of the view and around it. **Close the other slide** goes back
+to one viewer.

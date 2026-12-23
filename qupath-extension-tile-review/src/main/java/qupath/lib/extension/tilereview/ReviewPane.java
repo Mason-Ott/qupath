@@ -18,10 +18,13 @@ import org.slf4j.LoggerFactory;
 
 import javafx.application.Platform;
 import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleBooleanProperty;
+import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.StringProperty;
 import javafx.event.EventHandler;
 import javafx.geometry.Insets;
+import javafx.scene.Cursor;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
@@ -65,7 +68,23 @@ class ReviewPane {
 
 	private static final Logger logger = LoggerFactory.getLogger(ReviewPane.class);
 
-	private static final double CURTAIN_GRAB_PX = 8;
+	/** How far from the curtain a press still grabs it. */
+	private static final double CURTAIN_GRAB_PX = 10;
+
+	/** What the slide shows. */
+	private enum Compare {
+		RAW("Raw", "The slide as it is"),
+		PROCESSED("Processed", "The processed tiles over the slide"),
+		SPLIT("Split", "Raw on the left of a line, processed on the right");
+
+		final String label;
+		final String tip;
+
+		Compare(String label, String tip) {
+			this.label = label;
+			this.tip = tip;
+		}
+	}
 
 	private final StringProperty folder = PathPrefs.createPersistentPreference("tileReviewFolder", "");
 	private final StringProperty stampFolder = PathPrefs.createPersistentPreference("tileReviewStamp", "");
@@ -76,6 +95,8 @@ class ReviewPane {
 	private final BooleanProperty automatic = PathPrefs.createPersistentPreference("tileReviewAutomatic", true);
 
 	private final QuPathGUI qupath;
+	/** Its second slide is only for comparing: the review stays with the slide it is compared with. */
+	private final SlideCompare slides;
 	private final VBox content = new VBox(8);
 	private final ScrollPane root = new ScrollPane(content);
 	private final Runnable showTab;
@@ -89,16 +110,24 @@ class ReviewPane {
 	private final VBox controls = new VBox(8);
 	private final VBox statusRows = new VBox(4);
 	private final Label shown = new Label();
-	private final CheckBox processed = new CheckBox("Processed tiles");
+	private final ObjectProperty<Compare> compare = new SimpleObjectProperty<>(Compare.PROCESSED);
+	/** What the ` key goes back to from the raw slide. */
+	private Compare beforeRaw = Compare.PROCESSED;
+	private boolean backQuoteDown;
+	private final Label compareText = wrapped("");
 	private final CheckBox outlines = new CheckBox("Outlines");
-	private final CheckBox curtain = new CheckBox("Curtain (drag the line)");
 	private final Slider opacity = new Slider(0, 1, 1);
+	private final Label loadingText = wrapped("");
+	private final Button loadingButton = new Button("Stop");
 	private final Map<TileFilter.Change, CheckBox> changeBoxes = new EnumMap<>(TileFilter.Change.class);
 
 	private final TileFilter filter = new TileFilter();
 	private final TileWindow window;
 	private double curtainAt = 0.5;
 	private boolean draggingCurtain;
+	/** Set while the mouse is over the curtain, which then has a cursor that says it can be dragged. */
+	private boolean overCurtain;
+	private Cursor cursorBeforeCurtain;
 	private boolean installing;
 
 	/** Show the user's version (true) or the rules'. */
@@ -140,6 +169,8 @@ class ReviewPane {
 	private Path jobSlide;
 
 	private QuPathViewer viewer;
+	/** The image the review was loaded for. */
+	private ImageData<BufferedImage> loadedData;
 	private ReviewOverlay overlay;
 
 	private final EventHandler<MouseEvent> mouse = this::handleMouse;
@@ -148,8 +179,9 @@ class ReviewPane {
 	/**
 	 * @param showTab brings the tab with this pane to the front
 	 */
-	ReviewPane(QuPathGUI qupath, Runnable showTab) {
+	ReviewPane(QuPathGUI qupath, SlideCompare slides, Runnable showTab) {
 		this.qupath = qupath;
+		this.slides = slides;
 		this.showTab = showTab;
 		window = new TileWindow(qupath.getStage(), mine, new TileWindow.Owner() {
 			@Override
@@ -198,16 +230,34 @@ class ReviewPane {
 		running.getChildren().setAll(progress, bar, cancel);
 		message.setWrapText(true);
 
-		processed.setSelected(true);
 		outlines.setSelected(true);
-		for (var box : List.of(processed, outlines, curtain))
-			box.selectedProperty().addListener((v, o, n) -> applyView());
+		outlines.selectedProperty().addListener((v, o, n) -> applyView());
 		opacity.valueProperty().addListener((v, o, n) -> applyView());
-		var hold = new Button("Hold to see raw (or hold `)");
-		hold.setOnMousePressed(e -> showRaw(true));
-		hold.setOnMouseReleased(e -> showRaw(false));
+		compare.addListener((v, o, n) -> {
+			if (n != Compare.RAW)
+				beforeRaw = n;
+			applyView();
+		});
 		var fade = new HBox(8, new Label("Fade"), opacity);
+		fade.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+		fade.disableProperty().bind(compare.isEqualTo(Compare.RAW));
 		HBox.setHgrow(opacity, Priority.ALWAYS);
+		loadingButton.setOnAction(e -> {
+			if (overlay == null)
+				return;
+			if (overlay.isStopped())
+				overlay.resumeLoading();
+			else
+				overlay.stopLoading();
+			describeLoading();
+		});
+		loadingButton.setTooltip(new Tooltip("Stop reading the sharp tile pictures, or go on with it. "
+				+ "Tiles not read yet are shown from the blurry overview."));
+		var loadingGap = new Region();
+		HBox.setHgrow(loadingGap, Priority.ALWAYS);
+		HBox.setHgrow(loadingText, Priority.SOMETIMES);
+		var loading = new HBox(8, loadingText, loadingGap, loadingButton);
+		loading.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
 
 		var changes = new VBox(4);
 		for (var change : TileFilter.Change.values()) {
@@ -230,7 +280,7 @@ class ReviewPane {
 		next.setOnAction(e -> step(1));
 
 		controls.getChildren().setAll(
-				heading("Compare"), versions(), mineText, processed, outlines, curtain, fade, hold,
+				heading("Compare"), versions(), mineText, compareToggle(), compareText, fade, outlines, loading,
 				new Separator(),
 				heading("Tiles by result"), statusRows,
 				new Separator(),
@@ -255,10 +305,13 @@ class ReviewPane {
 			node.managedProperty().bind(node.visibleProperty());
 		root.setFitToWidth(true);
 
-		qupath.viewerProperty().addListener((v, o, n) -> load());
+		applyView();
+		// Off while two slides are compared, and back after
+		slides.activeProperty().addListener((v, o, n) -> load());
+		qupath.viewerProperty().addListener((v, o, n) -> viewerChanged());
 		qupath.imageDataProperty().addListener((v, o, n) -> {
 			skipImageTypeQuestion(n);
-			load();
+			viewerChanged();
 		});
 		load();
 	}
@@ -266,6 +319,30 @@ class ReviewPane {
 	private Node versions() {
 		var row = new HBox(8, versionToggle(mine), new Label("switch with X"));
 		row.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+		return row;
+	}
+
+	/** Buttons to show the raw slide, the processed tiles, or both with a line between them. */
+	private Node compareToggle() {
+		var group = new ToggleGroup();
+		var row = new HBox();
+		for (var choice : Compare.values()) {
+			var button = new ToggleButton(choice.label);
+			button.setTooltip(new Tooltip(choice.tip + ". The ` key switches to the raw slide and back."));
+			button.setUserData(choice);
+			button.setToggleGroup(group);
+			button.setFocusTraversable(false);
+			button.setSelected(choice == compare.get());
+			row.getChildren().add(button);
+		}
+		group.selectedToggleProperty().addListener((v, o, n) -> {
+			if (n == null)
+				o.setSelected(true);
+			else
+				compare.set((Compare)n.getUserData());
+		});
+		compare.addListener((v, o, n) -> group.getToggles().stream()
+				.filter(t -> t.getUserData() == n).findFirst().ifPresent(t -> t.setSelected(true)));
 		return row;
 	}
 
@@ -467,7 +544,7 @@ class ReviewPane {
 
 	private void openSlide() {
 		try {
-			qupath.openImage(qupath.getViewer(), null, true, false);
+			qupath.openImage(reviewViewer(), null, true, false);
 		} catch (IOException e) {
 			logger.error("Could not open the slide", e);
 			show("Could not open the slide: " + e.getMessage());
@@ -543,7 +620,7 @@ class ReviewPane {
 
 	/** The file of the image in the viewer, or null if it isn't a local file. */
 	private Path currentSlide() {
-		var current = qupath.getViewer();
+		var current = reviewViewer();
 		if (current == null || current.getImageData() == null)
 			return null;
 		var uris = current.getImageData().getServer().getURIs();
@@ -556,6 +633,28 @@ class ReviewPane {
 		return dot > 0 ? name.substring(0, dot) : name;
 	}
 
+	/**
+	 * Another viewer was chosen, or the image in it changed. Clicking the slide opened to compare, or going back to
+	 * the reviewed one, changes nothing.
+	 */
+	private void viewerChanged() {
+		var current = qupath.getViewer();
+		if (slides.isActive() || slides.isSecond(current))
+			return;
+		if (current != null && current == viewer && current.getImageData() != null
+				&& current.getImageData() == loadedData && (overlay != null || job != null))
+			return;
+		load();
+	}
+
+	/** The viewer with the slide to review: the chosen one, unless that shows the slide opened to compare. */
+	private QuPathViewer reviewViewer() {
+		var current = qupath.getViewer();
+		if (slides.isSecond(current))
+			return slides.first() != null ? slides.first() : viewer;
+		return current;
+	}
+
 	/** Show the review of the current image. If there is none, or it is out of date, make it. */
 	void load() {
 		load(automatic.get());
@@ -564,6 +663,11 @@ class ReviewPane {
 	/** @param make whether to make a review that is missing or out of date; false right after making one */
 	private void load(boolean make) {
 		unload();
+		if (slides.isActive()) {
+			show("The tile review is off while two slides are compared. Close the other slide in the Compare slides "
+					+ "tab to come back to it.");
+			return;
+		}
 		var slide = currentSlide();
 		if (job != null && !jobSlide.equals(slide))
 			stopJob();
@@ -574,7 +678,8 @@ class ReviewPane {
 				todoSlide = null;
 		}
 		readTodo();
-		viewer = qupath.getViewer();
+		viewer = reviewViewer();
+		loadedData = viewer == null ? null : viewer.getImageData();
 		if (viewer == null || viewer.getImageData() == null) {
 			show("Open a slide, or drag one into the window. Its review is made and shown by itself.");
 			return;
@@ -639,6 +744,7 @@ class ReviewPane {
 		}
 		check.setDisable(corrections == null);
 		overlay = new ReviewOverlay(viewer, review, filter);
+		overlay.loadingChanged = this::describeLoading;
 		overlay.corrections = corrections;
 		overlay.mine = mine.get();
 		decisions = new Decisions(review);
@@ -768,11 +874,13 @@ class ReviewPane {
 		viewer.getCustomOverlayLayers().remove(overlay);
 		viewer.getView().removeEventFilter(MouseEvent.ANY, mouse);
 		qupath.getStage().removeEventFilter(KeyEvent.ANY, keys);
+		hoverCurtain(false);
 		overlay.close();
 		overlay = null;
 		decisions = null;
 		window.setTried(null);
 		draggingCurtain = false;
+		backQuoteDown = false;
 	}
 
 	private void fillStatuses(SlideReview review) {
@@ -826,20 +934,66 @@ class ReviewPane {
 	}
 
 	private void applyView() {
+		compareText.setText(switch (compare.get()) {
+			case RAW -> "The slide as it is. Press ` to go back to the processed tiles.";
+			case PROCESSED -> "Processed tiles over the slide. Press ` to see the raw slide.";
+			case SPLIT -> "Raw on the left of the line, processed on the right: drag the line or its handle.";
+		});
+		if (compare.get() != Compare.SPLIT)
+			hoverCurtain(false);
 		if (overlay == null)
 			return;
-		overlay.showProcessed = processed.isSelected();
+		overlay.showProcessed = compare.get() != Compare.RAW;
 		overlay.showOutlines = outlines.isSelected();
 		overlay.processedOpacity = opacity.getValue();
-		overlay.curtain = curtain.isSelected() ? curtainAt : -1;
+		overlay.curtain = compare.get() == Compare.SPLIT ? curtainAt : -1;
 		overlay.repaint();
+		describeLoading();
 	}
 
-	private void showRaw(boolean raw) {
-		if (overlay == null || overlay.hideProcessed == raw)
+	/** Switch to the raw slide, or back to what was shown before. */
+	private void toggleRaw() {
+		compare.set(compare.get() == Compare.RAW ? beforeRaw : Compare.RAW);
+	}
+
+	/** How many tile pictures are still being read, with a button to stop or go on. */
+	private void describeLoading() {
+		if (overlay == null)
 			return;
-		overlay.hideProcessed = raw;
-		overlay.repaint();
+		int left = overlay.pending();
+		if (overlay.isStopped()) {
+			loadingText.setText("Loading stopped: tiles not loaded yet stay blurry.");
+			loadingButton.setText("Load");
+			loadingButton.setDisable(false);
+		} else {
+			loadingText.setText(left > 0 ? String.format("Loading tiles: %,d left", left) : "Tiles loaded.");
+			loadingButton.setText("Stop");
+			loadingButton.setDisable(left == 0);
+		}
+	}
+
+	/** Whether a press here would grab the curtain: near the line, or on its handle. */
+	private boolean onCurtain(MouseEvent e) {
+		if (compare.get() != Compare.SPLIT)
+			return false;
+		var view = viewer.getView();
+		double dx = Math.abs(e.getX() - curtainAt * view.getWidth());
+		double dy = Math.abs(e.getY() - view.getHeight() / 2);
+		return dx <= CURTAIN_GRAB_PX || (dx <= ReviewOverlay.KNOB_PX + 2 && dy <= ReviewOverlay.KNOB_PX + 2);
+	}
+
+	/** Show a cursor that says the curtain can be dragged while the mouse is over it. */
+	private void hoverCurtain(boolean over) {
+		if (over == overCurtain || viewer == null)
+			return;
+		overCurtain = over;
+		var view = viewer.getView();
+		if (over) {
+			cursorBeforeCurtain = view.getCursor();
+			view.setCursor(Cursor.H_RESIZE);
+		} else {
+			view.setCursor(cursorBeforeCurtain);
+		}
 	}
 
 	private void handleKey(KeyEvent e) {
@@ -852,10 +1006,14 @@ class ReviewPane {
 		}
 		if (e.getCode() != KeyCode.BACK_QUOTE)
 			return;
-		if (e.getEventType() == KeyEvent.KEY_PRESSED)
-			showRaw(true);
-		else if (e.getEventType() == KeyEvent.KEY_RELEASED)
-			showRaw(false);
+		if (e.getEventType() == KeyEvent.KEY_PRESSED) {
+			// A key held down repeats: switch only once per press
+			if (!backQuoteDown && overlay != null && !(e.getTarget() instanceof TextInputControl))
+				toggleRaw();
+			backQuoteDown = true;
+		} else if (e.getEventType() == KeyEvent.KEY_RELEASED) {
+			backQuoteDown = false;
+		}
 	}
 
 	private void handleMouse(MouseEvent e) {
@@ -863,9 +1021,13 @@ class ReviewPane {
 			return;
 		double width = viewer.getView().getWidth();
 		var type = e.getEventType();
-		if (type == MouseEvent.MOUSE_PRESSED) {
-			draggingCurtain = curtain.isSelected() && processed.isSelected() && e.getButton() == MouseButton.PRIMARY
-					&& Math.abs(e.getX() - curtainAt * width) <= CURTAIN_GRAB_PX;
+		if (type == MouseEvent.MOUSE_MOVED) {
+			hoverCurtain(onCurtain(e));
+		} else if (type == MouseEvent.MOUSE_EXITED) {
+			if (!draggingCurtain)
+				hoverCurtain(false);
+		} else if (type == MouseEvent.MOUSE_PRESSED) {
+			draggingCurtain = e.getButton() == MouseButton.PRIMARY && onCurtain(e);
 			if (draggingCurtain)
 				e.consume();
 		} else if (type == MouseEvent.MOUSE_DRAGGED && draggingCurtain) {
@@ -1042,7 +1204,7 @@ class ReviewPane {
 			if (slide != null) {
 				todoSlide = slide;
 				try {
-					if (!qupath.openImage(qupath.getViewer(), slide.toString()))
+					if (!qupath.openImage(reviewViewer(), slide.toString()))
 						todoSlide = null;
 				} catch (IOException e) {
 					logger.error("Could not open {}", slide, e);
