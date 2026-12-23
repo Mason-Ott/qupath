@@ -190,8 +190,8 @@ class TileWindow {
 		var gap = new Region();
 		HBox.setHgrow(gap, Priority.ALWAYS);
 		last.setStyle("-fx-text-fill: derive(-fx-text-base-color, 30%);");
-		var top = new HBox(10, button("\u25C0 Previous", "Left arrow", () -> owner.step(-1)),
-				button("Next \u25B6", "Right arrow", () -> owner.step(1)), title, gap, last,
+		var top = new HBox(10, button("\u25C0 Previous", "Up arrow", () -> owner.step(-1)),
+				button("Next \u25B6", "Down arrow", () -> owner.step(1)), title, gap, last,
 				button("\u2212", "Zoom out (scroll down, or -)", () -> zoomBy(1 / 1.5)), zoomText,
 				button("+", "Zoom in (scroll up, or +)", () -> zoomBy(1.5)), button("Fit", "Whole tile (0)", this::fit));
 		top.setAlignment(Pos.CENTER_LEFT);
@@ -360,8 +360,10 @@ class TileWindow {
 			undo();
 		} else {
 			switch (code) {
-				case LEFT -> owner.step(-1);
-				case RIGHT -> owner.step(1);
+				case LEFT -> showNext(-1);
+				case RIGHT -> showNext(1);
+				case UP -> owner.step(-1);
+				case DOWN -> owner.step(1);
 				case BACK_SPACE -> owner.back();
 				case ESCAPE -> {
 					stage.close();
@@ -554,6 +556,14 @@ class TileWindow {
 			refresh();
 	}
 
+	/** Show the picture before or after this one; the first follows the last. */
+	private void showNext(int direction) {
+		if (drawing || loaded == null || loaded.mask == null)
+			return;
+		var steps = Step.values();
+		show(steps[Math.floorMod(shown.ordinal() + direction, steps.length)]);
+	}
+
 	private void setShowRaw(boolean raw) {
 		if (showRaw == raw || drawing)
 			return;
@@ -687,6 +697,7 @@ class TileWindow {
 				frame.setStyle("-fx-padding: 2; -fx-background-color: " + (step == shown ? "#0096c9;" : "transparent;"));
 				var box = new VBox(2, frame, new Label(step.label));
 				box.setOnMousePressed(e -> show(step));
+				Tooltip.install(box, new Tooltip("Left and right arrow"));
 				views.add(box);
 			}
 		}

@@ -24,8 +24,8 @@ python scripts/export_tile_review.py --config cfg.yaml --out-dir ~/tile-reviews 
 **Compare** the processed tiles with the slide below them: drag the curtain, fade them, or hold the
 button (or the `` ` `` key) to see the raw slide. **Tiles by result** has a count per result, and hides or
 shows those tiles. **Only tiles with any of these** narrows them down to tiles with ink, red blood cells,
-and so on. With the Move tool, click a tile to see every step side by side; the arrow keys go to the
-next and previous tile shown.
+and so on. With the Move tool, click a tile to see every step side by side. The left and
+right arrow keys change the step; up and down go to the previous and next tile shown.
 
 **Rules / Mine** (`X`, on the slide and in the tile window) switches between what the settings do and the same with your
 corrected marks: the results, the counts and the pictures of the corrected tiles. The stain isn't estimated again for
@@ -45,14 +45,14 @@ normalisation. Whether the tile should be kept follows from how much tissue your
 `min_tissue_after_masking` in the config, and shows as you draw. Blurred tiles stay dropped, whatever you mark.
 
 `Enter` (or `M`) says the marks are right, changed or not, and goes to the next tile; `Backspace` goes back to the
-last one. The arrow keys move without checking the tile. Checked tiles get a green corner on the slide.
+last one. The up and down arrow keys move without checking the tile. Checked tiles get a green corner on the slide.
 
 - **Zoom**: scroll, or `+` and `-`; `0` shows the whole tile. Drag with the middle button, or with `Ctrl`, to move.
   Far in, a grid shows the single pixels of the marks.
 - **Tools**: the wand (`W`) is chosen at first: like QuPath's own, it selects what looks alike around the mouse as you
   click or drag. There is also a pen (`P`) and an eraser (`E`), and the right button always erases. `Ctrl` and
   scrolling changes the size, which is a size on screen: zoomed in, the tools are finer. `Ctrl+Z` undoes.
-- **Pictures**: click a small picture to see that step large, or hold `Space` to see the raw tile. **Filtering** shows
+- **Pictures**: click a small picture, or use the left and right arrow keys, to see that step large. Hold `Space` to see the raw tile. **Filtering** shows
   what is marked: yellow is masked, green is blood and blue is glass. You can draw on any of them; once you do, the
   marks are outlined there too.
 
