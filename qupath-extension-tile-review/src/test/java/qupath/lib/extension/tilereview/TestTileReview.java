@@ -193,6 +193,8 @@ class TestTileReview {
 		var mask = new BufferedImage(224, 224, BufferedImage.TYPE_BYTE_GRAY);
 		TileWindow.paintLine(mask, 10.05, 20.95, 10.05, 20.95, 0.1, 1);
 		assertEquals(1, mask.getRaster().getSample(10, 20, 0));
+		assertEquals(0, mask.getRaster().getSample(9, 20, 0));
+		assertEquals(0, mask.getRaster().getSample(10, 21, 0));
 		TileWindow.paintLine(mask, 30, 30, 40, 37, 0.1, 1);
 		int n = 0;
 		for (int x = 30; x < 40; x++) {

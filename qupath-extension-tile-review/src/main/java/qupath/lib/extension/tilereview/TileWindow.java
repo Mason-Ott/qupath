@@ -140,7 +140,8 @@ class TileWindow {
 	private final Label result = new Label();
 	private final Label zoomText = new Label();
 	private final Label help = new Label();
-	private final Slider brush = new Slider(2, 80, 16);
+	/** Radius on screen. The smallest fits in one pixel of the marks even when not zoomed in. */
+	private final Slider brush = new Slider(0.5, 80, 16);
 	private final Slider wand = new Slider(20, 200, Wand.RADIUS);
 
 	/** The latest tile asked for. Results for an earlier one are thrown away. */
