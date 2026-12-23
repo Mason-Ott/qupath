@@ -6,6 +6,8 @@ Start QuPath with `./gradlew run` and drag a slide into the window. That is all:
 finds the slide's review, or runs STAMP in the background to make it and then shows it. This needs no GPU.
 A review is made again when the preprocessing code or the config has changed since.
 
+The first start after a build is a few seconds slower, because it saves what makes later starts faster.
+
 It looks for the STAMP repository (installed with `uv sync`) in and next to your home folder and QuPath's
 folder, and uses its `docs/tile-quality-config.yaml`. Under **Settings** you can choose another STAMP folder,
 config, stain reference image, or place for the reviews (`~/tile-reviews`), or stop reviews being made by

@@ -219,7 +219,9 @@ public class FileFormatInfo {
 				
 
 				// If we do have a TIFF, try to get more from the metadata
-				
+				if (readAperio(file))
+					return;
+
 				try (ImageInputStream stream = ImageIO.createImageInputStream(file)) {
 					var readers = ImageIO.getImageReaders(stream);
 					if (!readers.hasNext()) {
@@ -271,6 +273,47 @@ public class FileFormatInfo {
 			} catch (Exception e) {
 				logger.warn("Unable to obtain full image format info for {} ({})", uri, e.getLocalizedMessage() == null ? e.getClass() : e.getLocalizedMessage());
 				logger.debug("Format info error", e);
+			}
+		}
+
+		/**
+		 * Quickly read what we need from an Aperio image (.svs).
+		 * ImageIO reads everything, including the location of every tile, which takes a while for a large image.
+		 * @return true if this was successful, false if ImageIO should be used instead
+		 */
+		private boolean readAperio(File file) {
+			if (!file.getName().toLowerCase().endsWith(".svs"))
+				return false;
+			try {
+				var images = SimpleTiffReader.readImages(file, MAX_IMAGES);
+				if (images.isEmpty() || images.size() >= MAX_IMAGES)
+					return false;
+				var firstDescription = images.getFirst().description();
+				if (firstDescription == null || !firstDescription.startsWith("Aperio"))
+					return false;
+				var largest = images.getFirst();
+				for (var image : images) {
+					if (image.width() * image.height() > largest.width() * largest.height())
+						largest = image;
+				}
+				int count = 0;
+				boolean rgb = true;
+				for (var image : images) {
+					if (image.width() == largest.width() && image.height() == largest.height()) {
+						count++;
+						rgb = rgb && image.maybeRGB();
+					}
+				}
+				description = firstDescription;
+				nImages = images.size();
+				nImagesLargest = count;
+				notRGB = !rgb;
+				largestImageWidth = largest.width();
+				largestImageHeight = largest.height();
+				return true;
+			} catch (IOException | RuntimeException e) {
+				logger.debug("Unable to read {} quickly, will try ImageIO", file, e);
+				return false;
 			}
 		}
 

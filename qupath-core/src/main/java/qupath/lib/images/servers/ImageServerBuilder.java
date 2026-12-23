@@ -58,6 +58,18 @@ public interface ImageServerBuilder<T> {
 	 * @throws IOException
 	 */
 	public UriImageSupport<T> checkImageSupport(URI uri, String...args) throws IOException;
+
+	/**
+	 * Get the highest support level that {@link #checkImageSupport(URI, String...)} could return, if that can be
+	 * determined quickly. This makes it possible to skip a slow check if another builder supports the image better.
+	 * @param uri
+	 * @param args optional String args (may be ignored)
+	 * @return the highest support level, or {@link Float#MAX_VALUE} if it is unknown
+	 * @since v0.8.0
+	 */
+	public default float getMaxSupportLevel(URI uri, String...args) {
+		return Float.MAX_VALUE;
+	}
 	
 	/**
 	 * Attempt to create {@code ImageServer<T>} from the specified path.

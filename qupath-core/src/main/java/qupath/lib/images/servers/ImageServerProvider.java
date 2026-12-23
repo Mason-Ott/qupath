@@ -184,7 +184,7 @@ public class ImageServerProvider {
 	}
 	
 
-	private static <T> List<UriImageSupport<T>> getServerBuilders(final Class<T> cls, final String path, String...args) throws IOException {
+	private static <T> List<UriImageSupport<T>> getServerBuilders(final Class<T> cls, final String path, boolean bestOnly, String...args) throws IOException {
 		URI uri = legacyPathToURI(path);
 		if ("file".equals(uri.getScheme()) && !Files.exists(Paths.get(uri))) {
 			throw new IOException(uri.toString() + " does not exist!");
@@ -205,12 +205,21 @@ public class ImageServerProvider {
 		// Check which providers we can use
 		List<UriImageSupport<T>> supports = new ArrayList<>();
 		synchronized(serviceLoader) {
-			for (ImageServerBuilder<?> provider : serviceLoader) {
+			// Check the builders last that can tell what to expect, since that might show that there is no need to
+			Map<ImageServerBuilder<?>, Float> maxSupport = new LinkedHashMap<>();
+			for (ImageServerBuilder<?> provider : serviceLoader)
+				maxSupport.put(provider, bestOnly ? provider.getMaxSupportLevel(uri, args) : Float.MAX_VALUE);
+			var providers = new ArrayList<>(maxSupport.keySet());
+			providers.sort(Comparator.comparing(maxSupport::get, Comparator.reverseOrder()));
+			for (ImageServerBuilder<?> provider : providers) {
 				try {
 					if (!cls.isAssignableFrom(provider.getImageType()))
 						continue;
 					// Check classnames
 					if (!requestedClassnames.isEmpty() && !requestedClassnames.contains(provider.getClass().getName()) && !requestedClassnames.contains(provider.getClass().getSimpleName()))
+						continue;
+					float max = maxSupport.get(provider);
+					if (supports.stream().anyMatch(s -> s.getSupportLevel() > max))
 						continue;
 					UriImageSupport<T> support = (UriImageSupport<T>)provider.checkImageSupport(uri, args);
 					if (support != null && support.getSupportLevel() > 0f)
@@ -237,26 +246,66 @@ public class ImageServerProvider {
 	 * @throws IOException
 	 */
 	public static <T> UriImageSupport<T> getPreferredUriImageSupport(final Class<T> cls, final String path, String...args) throws IOException {
-		List<UriImageSupport<T>> supports = getServerBuilders(cls, path, args);
-		Map<UriImageSupport<T>, Exception> exceptions = new LinkedHashMap<>();
-		for (UriImageSupport<T> support : supports) {
-			try (var server = support.getBuilders().get(0).build()) {
-				return support;
-			} catch (Exception e) {
-				logger.debug("Unable to open {}", support, e);
-				exceptions.put(support, e);
-			}
+		var opened = openPreferred(cls, path, args);
+		if (opened == null)
+			return null;
+		try {
+			if (opened.server() != null)
+				opened.server().close();
+		} catch (Exception e) {
+			logger.debug("Unable to close {}", path, e);
 		}
-		if (!supports.isEmpty()) {
-			logger.warn("Unable to open any servers");
-			for (var es: exceptions.entrySet()) {
-				logger.warn(es.getKey().toString(), es.getValue());
-			}
-		}
-		return supports.isEmpty() ? null : supports.get(0);
+		return opened.support();
 	}
-	
-	
+
+	/**
+	 * An image that has been opened, and the way in which this was done.
+	 * @param support the preferred support for the image; if this has more than one builder, then the file contains
+	 *                several images
+	 * @param server the first image, or null if it couldn't be opened
+	 * @param <T>
+	 * @since v0.8.0
+	 */
+	public record OpenedImage<T>(UriImageSupport<T> support, ImageServer<T> server) {}
+
+	/**
+	 * Get the preferred {@link UriImageSupport} for a specified image path, along with the first image itself.
+	 * The image has to be opened to be sure that it is supported, so this avoids having to do it again.
+	 *
+	 * @param <T>
+	 * @param cls
+	 * @param path
+	 * @param args
+	 * @return the image, or null if no builder supports it. The caller is responsible for closing the server.
+	 * @throws IOException
+	 * @since v0.8.0
+	 */
+	public static <T> OpenedImage<T> openPreferred(final Class<T> cls, final String path, String...args) throws IOException {
+		List<UriImageSupport<T>> supports = List.of();
+		Map<UriImageSupport<T>, Exception> exceptions = new LinkedHashMap<>();
+		for (boolean bestOnly : new boolean[] {true, false}) {
+			supports = getServerBuilders(cls, path, bestOnly, args);
+			for (UriImageSupport<T> support : supports) {
+				try {
+					var server = support.getBuilders().get(0).build();
+					if (server != null)
+						return new OpenedImage<>(support, server);
+				} catch (Exception e) {
+					logger.debug("Unable to open {}", support, e);
+					exceptions.put(support, e);
+				}
+			}
+		}
+		if (supports.isEmpty())
+			return null;
+		logger.warn("Unable to open any servers");
+		for (var es: exceptions.entrySet()) {
+			logger.warn(es.getKey().toString(), es.getValue());
+		}
+		return new OpenedImage<>(supports.get(0), null);
+	}
+
+
 	/**
 	 * Attempt to create {@code ImageServer<T>} from the specified path and arguments.
 	 * <p>
@@ -272,7 +321,7 @@ public class ImageServerProvider {
 	 */
 	public static <T> ImageServer<T> buildServer(final String path, final Class<T> cls, String... args) throws IOException {
 		
-		List<UriImageSupport<T>> supports = getServerBuilders(cls, path, args);
+		List<UriImageSupport<T>> supports = getServerBuilders(cls, path, false, args);
 
 		Exception firstException = null;
 		if (!supports.isEmpty()) {

@@ -142,8 +142,8 @@ public class BrightnessContrastCommand implements Runnable {
 
 		table.disableToggleMenuItemsProperty().bind(showGrayscale);
 
-		currentChannelProperty.addListener((v, o, n) -> chartPane.updateHistogram(imageDisplayProperty.get(), n));
-		chartPane.updateHistogram(imageDisplayProperty.get(), currentChannelProperty.get());
+		// The histogram is costly for a large RGB image, so only prepare it if it can be seen (see run())
+		currentChannelProperty.addListener((v, o, n) -> updateHistogramIfShowing());
 
 		dialog = createDialog();
 
@@ -185,6 +185,12 @@ public class BrightnessContrastCommand implements Runnable {
 			if (channel != null)
 				table.getSelectionModel().select(channel);
 		}
+	}
+
+
+	private void updateHistogramIfShowing() {
+		if (dialog != null && dialog.isShowing())
+			chartPane.updateHistogram(imageDisplayProperty.get(), currentChannelProperty.get());
 	}
 
 
@@ -538,7 +544,7 @@ public class BrightnessContrastCommand implements Runnable {
 			newValue.addPropertyChangeListener(imageDataPropertyChangeListener);
 
 		updateSliders();
-		Platform.runLater(() -> chartPane.updateHistogram(imageDisplayProperty.get(), currentChannelProperty.get()));
+		Platform.runLater(this::updateHistogramIfShowing);
 	}
 
 

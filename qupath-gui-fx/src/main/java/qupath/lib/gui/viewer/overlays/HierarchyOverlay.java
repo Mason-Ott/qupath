@@ -39,6 +39,7 @@ import qupath.lib.gui.viewer.PathObjectPainter;
 import qupath.lib.images.ImageData;
 import qupath.lib.objects.DefaultPathObjectComparator;
 import qupath.lib.objects.DefaultPathObjectConnectionGroup;
+import qupath.lib.objects.PathDetectionObject;
 import qupath.lib.objects.PathObject;
 import qupath.lib.objects.PathObjectConnections;
 import qupath.lib.objects.PathObjectTools;
@@ -266,6 +267,10 @@ public class HierarchyOverlay extends AbstractOverlay {
 					}
 				}
 			} else {
+				// Usually there is nothing to paint
+				if (!hierarchy.hasObjectsForRegion(PathDetectionObject.class, region)) {
+					logger.trace("No detections visible");
+				} else
 				// If the image hasn't been updated, then we are viewing the stationary image - we want to wait for a full repaint then to avoid flickering;
 				// On the other hand, if a large image has been updated then we may be browsing quickly - better to repaint quickly while tiles may still be loading
 				if (paintCompletely) {

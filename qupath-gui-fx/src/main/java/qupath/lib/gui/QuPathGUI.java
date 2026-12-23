@@ -1903,7 +1903,8 @@ public class QuPathGUI {
 			}
 			ImageServer<BufferedImage> serverNew = null;
 
-			UriImageSupport<BufferedImage> support = ImageServerProvider.getPreferredUriImageSupport(BufferedImage.class, pathNew);
+			var opened = ImageServerProvider.openPreferred(BufferedImage.class, pathNew);
+			UriImageSupport<BufferedImage> support = opened == null ? null : opened.support();
 			List<ServerBuilder<BufferedImage>> builders = support == null ? Collections.emptyList() : support.getBuilders();
 			
 			if (builders.isEmpty()) {
@@ -1917,12 +1918,15 @@ public class QuPathGUI {
 				return false;
 			}
 			else if (builders.size() == 1) {
-				try {
-					serverNew = builders.get(0).build();
-				} catch (Exception e) {
-                    logger.error("Error building server: {}", e.getLocalizedMessage(), e);
-				}
+				serverNew = opened.server();
 			} else {
+				if (opened.server() != null) {
+					try {
+						opened.server().close();
+					} catch (Exception e) {
+						logger.debug("Error closing server: {}", e.getMessage(), e);
+					}
+				}
 				var selector = ServerSelector.createFromBuilders(builders);
 				serverNew = selector.promptToSelectImage(QuPathResources.getString("QuPathGUI.open"), false);
 				if (serverNew == null)

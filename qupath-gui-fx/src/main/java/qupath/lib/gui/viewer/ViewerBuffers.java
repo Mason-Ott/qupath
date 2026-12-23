@@ -1,6 +1,12 @@
 package qupath.lib.gui.viewer;
 
+import javafx.scene.image.PixelBuffer;
+import javafx.scene.image.PixelFormat;
+import javafx.scene.image.WritableImage;
+
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
+import java.nio.IntBuffer;
 
 class ViewerBuffers {
 
@@ -8,18 +14,31 @@ class ViewerBuffers {
 
     private final BufferedImage imgBuffer;
     private final BufferedImage imgOverlay;
-    private final BufferedImage imgComposite;
+    private final Frame[] frames;
+    private int current = 0;
+
+    /** A composite image, and a JavaFX image that shares its pixels. */
+    private record Frame(BufferedImage image, PixelBuffer<IntBuffer> pixels, WritableImage imageFX) {
+
+        private static Frame create(int width, int height) {
+            var img = createBufferedImage(width, height);
+            var data = ((DataBufferInt)img.getRaster().getDataBuffer()).getData();
+            var pixels = new PixelBuffer<>(width, height, IntBuffer.wrap(data), PixelFormat.getIntArgbPreInstance());
+            return new Frame(img, pixels, new WritableImage(pixels));
+        }
+
+    }
 
     private ViewerBuffers() {
         this.imgBuffer = EMPTY_IMAGE;
         this.imgOverlay = EMPTY_IMAGE;
-        this.imgComposite = EMPTY_IMAGE;
+        this.frames = new Frame[] {new Frame(EMPTY_IMAGE, null, null)};
     }
 
     private ViewerBuffers(int width, int height) {
         imgBuffer = createBufferedImage(width, height);
         imgOverlay = createBufferedImage(width, height);
-        imgComposite = createBufferedImage(width, height);
+        frames = new Frame[] {Frame.create(width, height), Frame.create(width, height)};
     }
 
     public boolean matchesSize(int width, int height) {
@@ -53,7 +72,20 @@ class ViewerBuffers {
      * @return
      */
     public BufferedImage getCompositeBuffer() {
-        return imgComposite;
+        return frames[current].image();
+    }
+
+    /**
+     * Get the composite buffer as a JavaFX image that shares its pixels, so that nothing needs to be converted or
+     * copied, and then switch to the other composite buffer.
+     * There are two because JavaFX may still be reading the pixels while the next frame is painted.
+     * @return the image to show; its pixels will be reused for the frame after the next
+     */
+    public WritableImage nextFrame() {
+        var frame = frames[current];
+        frame.pixels().updateBuffer(_ -> null);
+        current = 1 - current;
+        return frame.imageFX();
     }
 
     /**

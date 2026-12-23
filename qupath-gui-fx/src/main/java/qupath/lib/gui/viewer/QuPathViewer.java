@@ -53,6 +53,7 @@ import javafx.util.Subscription;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import qupath.lib.awt.common.AwtTools;
+import qupath.lib.awt.common.BandPainter;
 import qupath.lib.color.ColorToolsAwt;
 import qupath.lib.common.GeneralTools;
 import qupath.lib.display.ChannelDisplayInfo;
@@ -1110,6 +1111,10 @@ public class QuPathViewer implements PathObjectHierarchyListener, PathObjectSele
 		ImageServer<BufferedImage> server = imageDataNew == null ? null : imageDataNew.getServer();
 		PathObjectHierarchy hierarchy = imageDataNew == null ? null : imageDataNew.getHierarchy();
 
+		// Start reading the thumbnail right away, because the first repaint has to wait for it
+		if (server != null)
+			regionStore.getThumbnailCache().getOrRequestThumbnail(server, ImagePlane.getPlane(server.nZSlices()/2, server.nTimepoints()/2));
+
 		long startTime = System.currentTimeMillis();
 		if (imageDisplay != null) {
 			boolean keepDisplay = PathPrefs.keepDisplaySettingsProperty().get();
@@ -1380,7 +1385,7 @@ public class QuPathViewer implements PathObjectHierarchyListener, PathObjectSele
 		if (somethingUpdated) {
 //			timer.checkpoint("Composite update");
 			updateCompositeBuffer();
-			pane.drawImage(buffers.getCompositeBuffer());
+			pane.drawImage(buffers.nextFrame());
 			lastRepaintTimestampNanos.set(System.nanoTime());
 		}
 
@@ -1445,7 +1450,8 @@ public class QuPathViewer implements PathObjectHierarchyListener, PathObjectSele
 		Graphics2D gOverlay = imgOverlay.createGraphics();
 		try {
 			gOverlay.setBackground(new java.awt.Color(0, true));
-			gOverlay.clearRect(0, 0, imgOverlay.getWidth(), imgOverlay.getHeight());
+			gOverlay.setClip(0, 0, imgOverlay.getWidth(), imgOverlay.getHeight());
+			BandPainter.paint(gOverlay, g -> g.clearRect(0, 0, imgOverlay.getWidth(), imgOverlay.getHeight()));
 			if (!hasServer())
 				return true;
 			gOverlay.setClip(0, 0, imgOverlay.getWidth(), imgOverlay.getHeight());
@@ -1537,15 +1543,22 @@ public class QuPathViewer implements PathObjectHierarchyListener, PathObjectSele
 		int h = imgBuffer.getHeight();
 		var g2d = imgBuffer.createGraphics();
 		try {
-			g2d.drawImage(buffers.getImageBuffer(), 0, 0, null);
+			g2d.setClip(0, 0, w, h);
+			// The image covers everything, so there is no need to blend it with the previous frame
+			var imgBase = buffers.getImageBuffer();
+			BandPainter.paint(g2d, g -> {
+				g.setComposite(AlphaComposite.Src);
+				g.drawImage(imgBase, 0, 0, null);
+			});
 			// Draw overlay, applying curtain effect if needed
 			int x = (int) GeneralTools.clipValue(overlayOptions.getCurtainMinX() * w, 0, w);
 			int y = (int) GeneralTools.clipValue(overlayOptions.getCurtainMinY() * h, 0, h);
 			int x2 = (int) GeneralTools.clipValue(overlayOptions.getCurtainMaxX() * w, 0, w);
 			int y2 = (int) GeneralTools.clipValue(overlayOptions.getCurtainMaxY() * h, 0, h);
 			if (x2 - x > 0 && y2 - y > 0) {
-				g2d.drawImage(buffers.getOverlayBuffer(), x, y, x2, y2,
-						x, y, x2, y2, null);
+				var imgOverlay = buffers.getOverlayBuffer();
+				BandPainter.paint(g2d, g -> g.drawImage(imgOverlay, x, y, x2, y2,
+						x, y, x2, y2, null));
 			}
 		} finally {
 			g2d.dispose();
@@ -1572,10 +1585,11 @@ public class QuPathViewer implements PathObjectHierarchyListener, PathObjectSele
     private boolean updateImageBuffer(final BufferedImage imgBuffer, final Shape shapeRegion, final int w, final int h) {
 
 		Graphics2D gBuffered = imgBuffer.createGraphics();
+		gBuffered.setClip(0, 0, w, h);
 
 		// Set all image pixels to be the background color
 		gBuffered.setColor(background.getValue());
-		gBuffered.fillRect(0, 0, w, h);
+		BandPainter.paint(gBuffered, g -> g.fillRect(0, 0, w, h));
 
 		// Apply the transform so we don't need to worry about converting coordinates so much
 		gBuffered.transform(transform);
@@ -1644,8 +1658,12 @@ public class QuPathViewer implements PathObjectHierarchyListener, PathObjectSele
 				imageDisplay.applyTransforms(imgBuffer, imgBuffer);
 			}
 		} else {
-			repaintSuccess = regionStore.paintRegion(server, gBuffered, shapeRegion, getZPosition(), getTPosition(), downsample, imgThumbnail, getRenderer());
+			repaintSuccess = regionStore.paintRegion(server, gBuffered, shapeRegion, getZPosition(), getTPosition(), downsample, imgThumbnail,
+					// Avoid copying every tile if there is nothing to change
+					server.isRGB() && imageDisplay != null && !imageDisplay.changesRGB() ? null : getRenderer());
 		}
+		if (repaintSuccess)
+			regionStore.prefetch(server, shapeRegion, getZPosition(), getTPosition(), downsample);
 
 		gBuffered.dispose();
 		// Apply color transforms, if required

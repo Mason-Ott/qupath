@@ -134,9 +134,6 @@ public class OpenslideImageServer extends AbstractTileableImageServer {
 		super();
 		this.uri = uri;
 
-		// Ensure the garbage collector has run - otherwise any previous attempts to load the required native library
-		// from different classloader are likely to cause an error (although upon first further investigation it seems this doesn't really solve the problem...)
-		System.gc();
 		Path filePath = GeneralTools.toPath(uri);
 		String name;
 		// OpenSlide conventionally expects a file path, but some builds might accept a URI
@@ -254,13 +251,15 @@ public class OpenslideImageServer extends AbstractTileableImageServer {
 		// Try to get a background color
 		backgroundColor = findBackgroundColor(properties, args);
 
-		// Try reading a thumbnail... the point being that if this is going to fail,
+		// Try reading a low-resolution tile... the point being that if this is going to fail,
 		// we want it to fail quickly so that it may yet be possible to try another server
 		// This can occur with corrupt .svs (.tif) files that Bioformats is able to handle better
 		try {
-            logger.debug("Test reading thumbnail with openslide: passed ({})", getDefaultThumbnail(0, 0).toString());
+			var tile = getTileRequestManager().getTileRequestsForLevel(nResolutions() - 1).iterator().next();
+			logger.debug("Test reading tile with openslide: passed ({})", readTile(tile));
 		} catch (IOException e) {
-			logger.error("Unable to read thumbnail using OpenSlide: {}", e.getLocalizedMessage());
+			logger.error("Unable to read tile using OpenSlide: {}", e.getLocalizedMessage());
+			close();
 			throw(e);
 		}
 	}

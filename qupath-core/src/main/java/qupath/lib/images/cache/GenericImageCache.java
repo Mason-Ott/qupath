@@ -254,6 +254,18 @@ public class GenericImageCache<T> {
     }
 
     /**
+     * Query if a tile has been read, including if it turned out to be empty.
+     * In contrast to {@link #containsKey(RegionRequest)}, this is false while the tile is still being read.
+     * @param request the key to check
+     * @return true if there is nothing to wait for
+     * @since v0.8.0
+     */
+    public boolean isAvailable(final RegionRequest request) {
+        var future = cache.getIfPresent(request);
+        return future != null && future.isDone();
+    }
+
+    /**
      * Get a map of all cached tiles pertaining to a specific ImageServer.
      * @param serverPath the value of {@link ImageServer#getPath()}
      * @return

@@ -36,12 +36,16 @@ import java.awt.image.ColorModel;
 import java.awt.image.Raster;
 import java.awt.image.WritableRaster;
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.Arrays;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Hashtable;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.IntStream;
 
 /**
  * Abstract {@link ImageServer} for BufferedImages that internally breaks up requests into constituent tiles.
@@ -55,11 +59,14 @@ public abstract class AbstractTileableImageServer extends AbstractImageServer<Bu
 	private static final Logger logger = LoggerFactory.getLogger(AbstractTileableImageServer.class);
 	
 	private ColorModel colorModel;
-	private final Map<String, BufferedImage> emptyTileMap = new HashMap<>();
+	private final Map<String, BufferedImage> emptyTileMap = new ConcurrentHashMap<>();
 	
-	private final transient Set<TileRequest> emptyTiles = new HashSet<>();
+	private final transient Set<TileRequest> emptyTiles = ConcurrentHashMap.newKeySet();
 	
 	private static final Long ZERO = 0L;
+
+	/** The most tiles to read at the same time for one region. */
+	private static final int MAX_PARALLEL_TILES = 64;
 	
 	// Maintain a record of tiles that could not be cached, so we warn for each only once
 	private final transient Set<RegionRequest> failedCacheTiles = new HashSet<>();
@@ -242,9 +249,15 @@ public abstract class AbstractTileableImageServer extends AbstractImageServer<Bu
 			if (request.getDownsample() > 1)
 				g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
 			
-			for (TileRequest tileRequest : tiles) {
-				BufferedImage imgTile = getTile(tileRequest);
-				g2d.drawImage(imgTile, tileRequest.getImageX(), tileRequest.getImageY(), tileRequest.getImageWidth(), tileRequest.getImageHeight(), null);
+			// Read several tiles at the same time, but only as many as are reasonable to keep in memory together
+			var tileList = List.copyOf(tiles);
+			for (int start = 0; start < tileList.size(); start += MAX_PARALLEL_TILES) {
+				var batch = tileList.subList(start, Math.min(tileList.size(), start + MAX_PARALLEL_TILES));
+				var images = getTiles(batch);
+				for (int i = 0; i < batch.size(); i++) {
+					var tileRequest = batch.get(i);
+					g2d.drawImage(images.get(i), tileRequest.getImageX(), tileRequest.getImageY(), tileRequest.getImageWidth(), tileRequest.getImageHeight(), null);
+				}
 			}
 			g2d.dispose();
 			
@@ -355,6 +368,23 @@ public abstract class AbstractTileableImageServer extends AbstractImageServer<Bu
 		}
 	}
 
+	/** Get tiles using several threads. The list has the order of the requests, and can contain null. */
+	private List<BufferedImage> getTiles(List<TileRequest> requests) throws IOException {
+		var images = new BufferedImage[requests.size()];
+		try {
+			IntStream.range(0, images.length).parallel().forEach(i -> {
+				try {
+					images[i] = getTile(requests.get(i));
+				} catch (IOException e) {
+					throw new UncheckedIOException(e);
+				}
+			});
+		} catch (UncheckedIOException e) {
+			throw e.getCause();
+		}
+		return Arrays.asList(images);
+	}
+
 	/**
 	 * Resize an image if it doesn't match the expected dimensions, and log a debug message.
 	 * @param img the input image
@@ -367,6 +397,15 @@ public abstract class AbstractTileableImageServer extends AbstractImageServer<Bu
 		int currentHeight = img.getHeight();
 		if (currentWidth != width || currentHeight != height) {
 			logger.debug("Region size updated from {}x{} to {}x{}", currentWidth, currentHeight, width, height);
+			if (isRGB() && allowSmoothInterpolation() && Math.abs(currentWidth - width) <= 1 && Math.abs(currentHeight - height) <= 1) {
+				// Correcting a rounding error doesn't need area averaging, and this is much faster
+				var imgResized = createDefaultRGBImage(width, height);
+				var g2d = imgResized.createGraphics();
+				g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+				g2d.drawImage(img, 0, 0, width, height, null);
+				g2d.dispose();
+				return imgResized;
+			}
 			return BufferedImageTools.resize(img, width, height, allowSmoothInterpolation());
 		} else
 			return img;

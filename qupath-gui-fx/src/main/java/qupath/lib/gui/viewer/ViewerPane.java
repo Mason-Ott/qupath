@@ -9,14 +9,13 @@ import javafx.beans.property.SimpleDoubleProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
-import javafx.embed.swing.SwingFXUtils;
 import javafx.geometry.Insets;
 import javafx.geometry.Point2D;
 import javafx.geometry.Pos;
 import javafx.scene.canvas.Canvas;
 import javafx.scene.canvas.GraphicsContext;
 import javafx.scene.control.Label;
-import javafx.scene.image.WritableImage;
+import javafx.scene.image.Image;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyCodeCombination;
 import javafx.scene.input.KeyCombination;
@@ -27,8 +26,6 @@ import javafx.scene.paint.Color;
 import javafx.scene.text.TextAlignment;
 import qupath.lib.gui.prefs.PathPrefs;
 import qupath.lib.gui.tools.ColorToolsFX;
-
-import java.awt.image.BufferedImage;
 
 
 class ViewerPane extends StackPane {
@@ -53,8 +50,6 @@ class ViewerPane extends StackPane {
      * This can be set to indicate that a viewer is active.
      */
     private final ObjectProperty<Color> borderColorProperty = new SimpleObjectProperty<>();
-
-    private WritableImage imgCacheFX;
 
     ViewerPane() {
         getChildren().add(canvas);
@@ -115,11 +110,9 @@ class ViewerPane extends StackPane {
         return borderColorProperty;
     }
 
-    public void drawImage(BufferedImage image) {
-        imgCacheFX = SwingFXUtils.toFXImage(image, imgCacheFX);
-
+    public void drawImage(Image image) {
         GraphicsContext context = canvas.getGraphicsContext2D();
-        context.drawImage(imgCacheFX, 0, 0);
+        context.drawImage(image, 0, 0);
 
         var borderColor = borderColorProperty().get();
         var borderLineWidth = borderLineWidthProperty().get();

@@ -22,6 +22,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javafx.application.Platform;
+import qupath.lib.awt.common.BandPainter;
 import qupath.lib.common.ThreadTools;
 import qupath.lib.gui.viewer.QuPathViewer;
 import qupath.lib.gui.viewer.overlays.AbstractOverlay;
@@ -81,7 +82,6 @@ class ReviewOverlay extends AbstractOverlay {
 	}
 
 	void repaint() {
-		viewer.forceOverlayUpdate();
 		viewer.repaint();
 	}
 
@@ -144,25 +144,7 @@ class ReviewOverlay extends AbstractOverlay {
 		if (processedOpacity < 1)
 			g.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, (float)processedOpacity));
 		g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-		boolean detail = review.tilePx / downsample >= DETAIL_PX;
-		int s = review.tilePx;
-		int o = review.overviewTilePx();
-		for (int row = row0; row <= row1; row++) {
-			for (int col = col0; col <= col1; col++) {
-				var tile = review.tileAt((col + 0.5) * s, (row + 0.5) * s);
-				if (tile == null || !tile.hasImage() || !filter.shows(tile))
-					continue;
-				var img = detail ? cache.get(tile) : null;
-				if (img != null) {
-					g.drawImage(img, tile.x(), tile.y(), s, s, null);
-				} else {
-					g.drawImage(review.overview, tile.x(), tile.y(), tile.x() + s, tile.y() + s,
-							col * o, row * o, (col + 1) * o, (row + 1) * o, null);
-					if (detail)
-						request(tile);
-				}
-			}
-		}
+		BandPainter.paint(g, band -> paintTiles(band, downsample, col0, row0, col1, row1));
 		g.dispose();
 		if (curtain >= 0) {
 			var line = (Graphics2D)parent.create();
@@ -174,6 +156,28 @@ class ReviewOverlay extends AbstractOverlay {
 			line.setColor(Color.WHITE);
 			line.fillRect(x - 1, screen.y, 2, screen.height);
 			line.dispose();
+		}
+	}
+
+	private void paintTiles(Graphics2D g, double downsample, int col0, int row0, int col1, int row1) {
+		boolean detail = review.tilePx / downsample >= DETAIL_PX;
+		int s = review.tilePx;
+		int o = review.overviewTilePx();
+		for (int row = row0; row <= row1; row++) {
+			for (int col = col0; col <= col1; col++) {
+				var tile = review.tileAt((col + 0.5) * s, (row + 0.5) * s);
+				if (tile == null || !tile.hasImage() || !filter.shows(tile) || !g.hitClip(tile.x(), tile.y(), s, s))
+					continue;
+				var img = detail ? cache.get(tile) : null;
+				if (img != null) {
+					g.drawImage(img, tile.x(), tile.y(), s, s, null);
+				} else {
+					g.drawImage(review.overview, tile.x(), tile.y(), tile.x() + s, tile.y() + s,
+							col * o, row * o, (col + 1) * o, (row + 1) * o, null);
+					if (detail)
+						request(tile);
+				}
+			}
 		}
 	}
 

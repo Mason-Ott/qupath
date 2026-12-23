@@ -94,7 +94,8 @@ class SlideReview implements Closeable {
 				throw new IOException("Unexpected row in " + csv + ": " + line);
 			var values = new HashMap<String, Double>();
 			for (int i = 5; i < cells.length; i++) {
-				if (!cells[i].isEmpty())
+				// STAMP writes nan for what it can't measure, such as the sharpness of an almost empty tile
+				if (!cells[i].isEmpty() && !cells[i].equalsIgnoreCase("nan"))
 					values.put(header[i], Double.parseDouble(cells[i]));
 			}
 			tiles.add(new ReviewTile(Integer.parseInt(cells[0]), Integer.parseInt(cells[1]),

@@ -29,6 +29,7 @@ import com.github.benmanes.caffeine.cache.Policy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import qupath.lib.awt.common.AwtTools;
+import qupath.lib.awt.common.BandPainter;
 import qupath.lib.common.GeneralTools;
 import qupath.lib.common.MemoryTools;
 import qupath.lib.images.cache.GenericImageCache;
@@ -45,19 +46,23 @@ import java.awt.Graphics2D;
 import java.awt.Rectangle;
 import java.awt.Shape;
 import java.awt.image.BufferedImage;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.BlockingDeque;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
-import java.util.concurrent.LinkedBlockingDeque;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-
 
 /**
  * An ImageRegionStore suitable for either Swing or JavaFX applications.
@@ -71,10 +76,20 @@ public class DefaultImageRegionStore extends AbstractImageRegionStore<BufferedIm
 
 	private static boolean DEBUG_TILES = !Objects.equals(System.getProperty("qupath.debug.tiles", "false"), "false");
 
-	// Submitting tile requests is expensive enough to cause noticeable lagging in the viewer,
-	// so for tiles not needed immediately we delegate this task to a background thread and
-	// accumulate the requests in a queue.
-	private final BlockingDeque<Request> requestQueue = new LinkedBlockingDeque<>();
+	/** The longest that painting waits for visible tiles, chosen to stay within a frame at 60 Hz. */
+	private static final long MAX_WAIT_MILLIS = 8;
+	/** Tiles around the view to read at the same time. */
+	private static final int MAX_PREFETCHING = 6;
+
+	// Tiles that couldn't be requested immediately, for each image: a background thread requests them later.
+	// Only the most recent field of view matters, so these never pile up when panning quickly.
+	private final Object queues = new Object();
+	private final Map<String, Deque<Request>> visible = new LinkedHashMap<>();
+	private final Map<String, Deque<Request>> prefetch = new LinkedHashMap<>();
+	private int nPrefetching = 0;
+	private volatile Prefetched lastPrefetch;
+	// Limits what is handed to the thread pool, which can't be reordered or withdrawn
+	private final Semaphore permits = new Semaphore(Math.max(16, Runtime.getRuntime().availableProcessors() * 3));
 
 	// A cache to store images converted to RGB for display.
 	// Because display settings change frequently (e.g., brightness/contrast) we don't want to use the main ImageCache:
@@ -154,18 +169,148 @@ public class DefaultImageRegionStore extends AbstractImageRegionStore<BufferedIm
 
 	private record Request(ImageServer<BufferedImage> server, RegionRequest request) {}
 
+	/**
+	 * Request tiles that are visible but not cached, and wait very briefly for them.
+	 * Local tiles usually take a few milliseconds when read in parallel, so that they can be part of the current
+	 * frame rather than showing a blurred version first.
+	 * What can't be started now replaces whatever was still waiting for the same image, because that was for
+	 * an earlier field of view (tiles that are still visible are requested again in every frame).
+	 * @param missing the tiles, the most important first
+	 */
+	private void requestVisible(ImageServer<BufferedImage> server, List<RegionRequest> missing) {
+		var started = new ArrayList<CompletableFuture<BufferedImage>>();
+		int n = 0;
+		while (n < missing.size() && permits.tryAcquire()) {
+			started.add(submit(server, missing.get(n)));
+			n++;
+		}
+		var waiting = missing.subList(n, missing.size()).stream().map(r -> new Request(server, r)).toList();
+		synchronized (queues) {
+			visible.put(server.getPath(), new ArrayDeque<>(waiting));
+			// Loading what is around the view can wait
+			prefetch.remove(server.getPath());
+			queues.notifyAll();
+		}
+		if (started.isEmpty())
+			return;
+		try {
+			CompletableFuture.allOf(started.toArray(CompletableFuture[]::new))
+					.get(MAX_WAIT_MILLIS, TimeUnit.MILLISECONDS);
+		} catch (TimeoutException | ExecutionException | CancellationException e) {
+			logger.trace("Not all visible tiles are available yet");
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
+	}
+
+	/** Start reading a tile; a permit must have been acquired, and is released afterwards. */
+	private CompletableFuture<BufferedImage> submit(ImageServer<BufferedImage> server, RegionRequest request) {
+		try {
+			var future = getCache().requestImageTile(request, server);
+			if (future == null) {
+				// The cache has been closed
+				permits.release();
+				return CompletableFuture.completedFuture(null);
+			}
+			future.whenComplete((_, _) -> permits.release());
+			return future;
+		} catch (RuntimeException e) {
+			permits.release();
+			throw e;
+		}
+	}
+
+	/**
+	 * Request the tiles around a region, and those for the next lower resolution, so that they are available when
+	 * the user pans or zooms. They are only read when there is nothing visible left to read, a few at a time.
+	 * @param server the image
+	 * @param region the visible region, in full-resolution pixels
+	 * @param zPosition z-slice
+	 * @param tPosition time point
+	 * @param downsample the downsample at which the region is shown
+	 * @since v0.8.0
+	 */
+	public void prefetch(ImageServer<BufferedImage> server, Shape region, int zPosition, int tPosition, double downsample) {
+		var bounds = region.getBounds();
+		var last = lastPrefetch;
+		if (last != null && last.path.equals(server.getPath()) && last.bounds.equals(bounds) && last.z == zPosition && last.t == tPosition)
+			return;
+		lastPrefetch = new Prefetched(server.getPath(), bounds, zPosition, tPosition);
+		var around = new Rectangle(bounds);
+		around.grow(bounds.width / 2, bounds.height / 2);
+		var requests = new ArrayDeque<Request>();
+		double next = getNextDownsample(server, downsample);
+		if (next > 0)
+			addMissing(server, getTilesToRequest(server, around, next, zPosition, tPosition, null), requests);
+		addMissing(server, getTilesToRequest(server, around, downsample, zPosition, tPosition, null), requests);
+		synchronized (queues) {
+			prefetch.put(server.getPath(), requests);
+			queues.notifyAll();
+		}
+	}
+
+	private void addMissing(ImageServer<BufferedImage> server, List<RegionRequest> requests, Collection<Request> missing) {
+		for (var request : requests) {
+			if (!getCache().containsKey(request))
+				missing.add(new Request(server, request));
+		}
+	}
+
+	private record Prefetched(String path, Rectangle bounds, int z, int t) {}
+
 	private void processRequests() {
 		try {
 			while (true) {
-				// We expect slightly better viewer performance when rapidly zooming/panning
-				// if we prioritize the most recent requests.
-				var next = requestQueue.takeLast();
-
-				getCache().requestImageTile(next.request(), next.server());
+				Request next;
+				boolean isPrefetch = false;
+				synchronized (queues) {
+					next = poll(visible);
+					if (next == null && nPrefetching < MAX_PREFETCHING) {
+						next = poll(prefetch);
+						if (next != null) {
+							isPrefetch = true;
+							nPrefetching++;
+						}
+					}
+					if (next == null) {
+						queues.wait();
+						continue;
+					}
+				}
+				permits.acquire();
+				try {
+					var future = submit(next.server(), next.request());
+					if (isPrefetch) {
+						future.whenComplete((_, _) -> {
+							synchronized (queues) {
+								nPrefetching--;
+								queues.notifyAll();
+							}
+						});
+					}
+				} catch (RuntimeException e) {
+					logger.debug("Could not request {}", next.request(), e);
+					if (isPrefetch) {
+						synchronized (queues) {
+							nPrefetching--;
+						}
+					}
+				}
 			}
 		} catch (InterruptedException e) {
 			logger.warn("Request submission interrupted", e);
 		}
+	}
+
+	private static Request poll(Map<String, Deque<Request>> queue) {
+		var iterator = queue.values().iterator();
+		while (iterator.hasNext()) {
+			var next = iterator.next().poll();
+			if (next != null)
+				return next;
+			iterator.remove();
+		}
+		return null;
 	}
 
 	@Override
@@ -258,6 +403,10 @@ public class DefaultImageRegionStore extends AbstractImageRegionStore<BufferedIm
 		// Check if we have all the regions required for this request
 		List<RegionRequest> requests = getTilesToRequest(server, clipShapeVisible, downsampleFactor, zPosition, tPosition, null);
 
+		var missing = requests.stream().filter(r -> !getCache().containsKey(r)).toList();
+		if (!missing.isEmpty())
+			requestVisible(server, missing);
+
 		// If we should be painting recursively, ending up with the thumbnail, do so
 		if (imgThumbnail != null) {
 			// Check if there are any pixels not currently cached.
@@ -294,8 +443,8 @@ public class DefaultImageRegionStore extends AbstractImageRegionStore<BufferedIm
 				displayCachePath = server.getPath() + imageDisplay.getUniqueID();
 		}
 
-		// Loop through and draw whatever tiles we've got
-		BufferedImage imgToDraw = null;
+		// Loop through and find whatever tiles we've got
+		var ready = new ArrayList<ReadyTile>();
 		for (RegionRequest request : requests) {
 			// Load the image
 			BufferedImage img = getCache().getIfPresent(request);
@@ -304,11 +453,8 @@ public class DefaultImageRegionStore extends AbstractImageRegionStore<BufferedIm
 			// this can actually paint over previously-available regions, but they will be repainted again when this region's request comes through
 			if (img == null) {
 				// Check the tile isn't just empty
-				if (!getCache().containsKey(request)) {
-					// TODO: Consider how best to avoid piling up requests when repaints are made quickly
-					requestQueue.add(new Request(server, request));
+				if (!getCache().isAvailable(request))
 					isComplete = false;
-				}
 				continue;
 			}
 
@@ -321,18 +467,27 @@ public class DefaultImageRegionStore extends AbstractImageRegionStore<BufferedIm
 			if (useDisplayCache) {
 				// Apply transforms, creating & caching an RGB image to speed things up next time
 				RegionRequest requestCache = RegionRequest.createInstance(displayCachePath, request.getDownsample(), request);
-				imgToDraw = displayCache.get(requestCache, _ -> toRGB(img, imageDisplay));
+				ready.add(new ReadyTile(request, displayCache.get(requestCache, _ -> toRGB(img, imageDisplay))));
 			} else if (imageDisplay != null) {
-				// Apply transforms, trying to reuse the same output image
+				// Apply transforms
 				// Note: this assumes pixels can't be transparent
-				imgToDraw = toRGB(img, imageDisplay, imgToDraw);
+				ready.add(new ReadyTile(request, toRGB(img, imageDisplay)));
 			} else {
-				imgToDraw = img;
+				ready.add(new ReadyTile(request, img));
 			}
-			g.drawImage(imgToDraw, request.getX(), request.getY(), request.getWidth(), request.getHeight(), null);
-			if (DEBUG_TILES) {
-				paintTileBoundaries(g, request);
+		}
+		if (ready.isEmpty())
+			return isComplete;
+		BandPainter.paint(g, g2d -> {
+			for (var tile : ready) {
+				var request = tile.request();
+				if (g2d.hitClip(request.getX(), request.getY(), request.getWidth(), request.getHeight()))
+					g2d.drawImage(tile.image(), request.getX(), request.getY(), request.getWidth(), request.getHeight(), null);
 			}
+		});
+		if (DEBUG_TILES) {
+			for (var tile : ready)
+				paintTileBoundaries(g, tile.request());
 		}
 		return isComplete;
 	}
@@ -375,6 +530,8 @@ public class DefaultImageRegionStore extends AbstractImageRegionStore<BufferedIm
 		}
 		return -1;
 	}
+
+	private record ReadyTile(RegionRequest request, BufferedImage image) {}
 
 	private static BufferedImage toRGB(BufferedImage img, ImageRenderer renderer) {
 		return toRGB(img, renderer, null);

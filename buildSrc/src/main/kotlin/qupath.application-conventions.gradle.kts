@@ -41,6 +41,21 @@ application {
 
 }
 
+/**
+ * Make starting faster by keeping the loaded classes in a file.
+ * Java writes this when QuPath closes for the first time, and again whenever the jars or Java itself have changed.
+ */
+tasks.named<JavaExec>("run") {
+    // Only jars are supported, not folders with classes
+    classpath = classpath.filter { it.isFile }
+    val archive = layout.buildDirectory.file("qupath-classes.jsa")
+    doFirst {
+        val file = archive.get().asFile
+        file.parentFile.mkdirs()
+        jvmArgs("-XX:+AutoCreateSharedArchive", "-XX:SharedArchiveFile=$file", "-Xlog:cds=off", "-Xlog:aot=off")
+    }
+}
+
 fun getDefaultJvmArgs(): List<String> {
     val args = gradle.extra.properties.getOrDefault("qupath.jvm.args", null)
     return when {

@@ -28,6 +28,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.reflect.TypeToken;
+import javafx.application.Platform;
 import javafx.beans.binding.Bindings;
 import javafx.beans.binding.ObjectBinding;
 import javafx.beans.property.BooleanProperty;
@@ -63,6 +64,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -211,14 +213,18 @@ public class ImageDisplay extends AbstractImageRenderer {
 			lastDisplayJSON = retainDisplaySettings ? toJSON() : null;
 
 			this.imageData = imageData;
-			this.imagesForHistograms = imageData == null ? Collections.emptyMap() : getImagesForHistogram(imageData.getServer());
+			boolean deferHistograms = canDeferHistograms(imageData);
+			this.imagesForHistograms = imageData == null || deferHistograms ? Collections.emptyMap() : getImagesForHistogram(imageData.getServer());
 			if (imageData != null)
 				channelManager = new ChannelManager(imageData);
 			else
 				channelManager = null;
 
 			updateChannelOptions(true);
-			updateHistogramMap();
+			if (deferHistograms)
+				updateHistogramMapLater();
+			else
+				updateHistogramMap();
 			if (imageData != null) {
 				// Load any existing color properties
 				loadChannelColorProperties();
@@ -648,7 +654,18 @@ public class ImageDisplay extends AbstractImageRenderer {
         return applyTransforms(imgInput, imgOutput, selectedChannels, displayMode().getValue());
 	}
 
-	
+
+	/**
+	 * Query whether {@link #applyTransforms(BufferedImage, BufferedImage)} changes any pixel of an RGB image.
+	 * @return false if the image is shown exactly as it is
+	 * @since v0.8.0
+	 */
+	public boolean changesRGB() {
+		var mode = displayMode().getValue();
+		return selectedChannels.size() != 1 || (selectedChannels.getFirst() != null && selectedChannels.getFirst().doesSomething())
+				|| (mode != null && mode != ChannelDisplayMode.COLOR);
+	}
+
 	/**
 	 * Convert an image to RGB by applying the specified {@linkplain ChannelDisplayInfo ChannelDisplayInfos} and {@link ChannelDisplayMode}.
 	 * 
@@ -750,7 +767,80 @@ public class ImageDisplay extends AbstractImageRenderer {
 
 
 
+	/**
+	 * An RGB image is initially shown without using any histogram, so there is no need for the user to wait for them.
+	 * This only applies to the user interface: elsewhere, the display should be complete immediately.
+	 */
+	private static boolean canDeferHistograms(ImageData<BufferedImage> imageData) {
+		return imageData != null && imageData.getServer().isRGB() && Platform.isFxApplicationThread() &&
+				!cachedHistograms.containsKey(imageData.getServer().getPath());
+	}
+
+	private record DisplayRange(float min, float max) {
+
+		private static DisplayRange of(ChannelDisplayInfo channel) {
+			return new DisplayRange(channel.getMinDisplay(), channel.getMaxDisplay());
+		}
+
+	}
+
+	/** The display ranges at the time histograms were postponed, or null if they are not awaited. */
+	private Map<ChannelDisplayInfo, DisplayRange> awaitingHistograms;
+
+	/**
+	 * Alternative to {@link #updateHistogramMap()} that does the slow part in a background thread.
+	 */
+	private void updateHistogramMapLater() {
+		var server = imageData.getServer();
+		var awaiting = new LinkedHashMap<ChannelDisplayInfo, DisplayRange>();
+		for (var channel : availableChannels)
+			awaiting.put(channel, DisplayRange.of(channel));
+		awaitingHistograms = awaiting;
+		histogramManager = null;
+		var channels = List.copyOf(awaiting.keySet());
+		Thread.ofPlatform().daemon().name("histograms").priority(Thread.MIN_PRIORITY).start(() -> {
+			try {
+				var images = getImagesForHistogram(server);
+				var manager = new HistogramManager();
+				manager.precompute(channels, images);
+				Platform.runLater(() -> {
+					if (awaitingHistograms == awaiting)
+						applyHistograms(manager, images);
+				});
+			} catch (IOException | RuntimeException e) {
+				logger.warn("Unable to create histograms for {}", server.getPath(), e);
+			}
+		});
+	}
+
+	/**
+	 * Set the display ranges from the histograms, as if this had been done when the image was set:
+	 * a range that was restored or chosen since then is kept.
+	 */
+	private void applyHistograms(HistogramManager manager, Map<RegionRequest, BufferedImage> images) {
+		var initial = awaitingHistograms;
+		awaitingHistograms = null;
+		imagesForHistograms = images;
+		var changed = new LinkedHashMap<ChannelDisplayInfo, DisplayRange>();
+		initial.forEach((channel, range) -> {
+			var current = DisplayRange.of(channel);
+			if (!current.equals(range))
+				changed.put(channel, current);
+		});
+		updateHistogramMap(manager, List.copyOf(initial.keySet()));
+		changed.forEach((channel, range) -> setMinMaxDisplay(channel, range.min(), range.max(), false));
+		incrementEventCount();
+	}
+
 	private void updateHistogramMap() {
+		awaitingHistograms = null;
+		updateHistogramMap(new HistogramManager(), availableChannels);
+	}
+
+	/**
+	 * @param newManager the manager to use if there is none for the image yet
+	 */
+	private void updateHistogramMap(HistogramManager newManager, List<ChannelDisplayInfo> availableChannels) {
 		ImageServer<BufferedImage> server = imageData == null ? null : imageData.getServer();
 		if (server == null) {
 			histogramManager = null;
@@ -759,7 +849,7 @@ public class ImageDisplay extends AbstractImageRenderer {
 		
 		histogramManager = cachedHistograms.get(server.getPath());
 		if (histogramManager == null) {
-			histogramManager = new HistogramManager();
+			histogramManager = newManager;
 			histogramManager.updateChannels(server, availableChannels, getImagesForHistograms());
 			if (server.getPixelType() == PixelType.UINT8) {
 				availableChannels.parallelStream()
@@ -924,6 +1014,14 @@ public class ImageDisplay extends AbstractImageRenderer {
 	 * 		   packed RGB representation that can't have a single histogram associated with it)
 	 */
 	public Histogram getHistogram(ChannelDisplayInfo channel) {
+		if (channel != null && awaitingHistograms != null) {
+			// Needed now, so don't wait for the background thread
+			try {
+				applyHistograms(new HistogramManager(), getImagesForHistogram(getServer()));
+			} catch (IOException e) {
+				logger.warn("Unable to create histograms", e);
+			}
+		}
 		if (channel == null || histogramManager == null)
 			return null;
 		return histogramManager.getHistogram(getServer(), channel, getImagesForHistograms());

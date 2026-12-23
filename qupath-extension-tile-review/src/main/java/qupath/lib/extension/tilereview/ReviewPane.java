@@ -48,6 +48,7 @@ import qupath.lib.gui.tools.ColorToolsFX;
 import qupath.lib.gui.viewer.QuPathViewer;
 import qupath.lib.gui.viewer.tools.PathTools;
 import qupath.lib.images.ImageData;
+import qupath.lib.images.servers.ImageServer;
 
 /**
  * The side tab: finds the review of the open slide, and holds the counts, filters and ways to compare.
@@ -100,6 +101,8 @@ class ReviewPane {
 	private List<ReviewTile> checking = List.of();
 
 	private StampRunner job;
+	/** Increased whenever another review (or none) is wanted, so that one still being read is not shown. */
+	private int loading;
 	private Path jobSlide;
 
 	private QuPathViewer viewer;
@@ -399,14 +402,30 @@ class ReviewPane {
 			missing("This slide has no review yet.", make);
 			return;
 		}
-		SlideReview review;
-		try {
-			review = new SlideReview(path);
-		} catch (IOException | RuntimeException e) {
-			logger.error("Could not read {}", path, e);
-			show("Could not read " + path + ": " + e.getMessage(), makeNow);
-			return;
-		}
+		// Reading the review takes longer than showing the slide, which shouldn't wait for it
+		show("");
+		int id = ++loading;
+		Thread.ofPlatform().name("tile-review-load").daemon().start(() -> {
+			try {
+				var review = new SlideReview(path);
+				boolean outOfDate = make && isOutOfDate(review);
+				Platform.runLater(() -> {
+					if (id == loading)
+						open(review, outOfDate, make, slide, server, path);
+					else
+						closeQuietly(review);
+				});
+			} catch (IOException | RuntimeException e) {
+				logger.error("Could not read {}", path, e);
+				Platform.runLater(() -> {
+					if (id == loading)
+						show("Could not read " + path + ": " + e.getMessage(), makeNow);
+				});
+			}
+		});
+	}
+
+	private void open(SlideReview review, boolean outOfDate, boolean make, Path slide, ImageServer<?> server, Path path) {
 		if (review.width != server.getWidth() || review.height != server.getHeight()
 				|| !review.slide.equals(slide.getFileName().toString())) {
 			closeQuietly(review);
@@ -414,7 +433,7 @@ class ReviewPane {
 					+ review.width + " x " + review.height + ".", make);
 			return;
 		}
-		if (make && isOutOfDate(review)) {
+		if (outOfDate) {
 			closeQuietly(review);
 			make();
 			return;
@@ -535,6 +554,7 @@ class ReviewPane {
 	}
 
 	private void unload() {
+		loading++;
 		window.hide();
 		stopChecking();
 		corrections = null;

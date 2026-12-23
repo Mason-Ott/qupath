@@ -38,6 +38,8 @@ class HistogramManager {
     private final Map<String, HistogramForRegions> map = new ConcurrentHashMap<>();
 
 
+    private final Map<SingleChannelDisplayInfo, NewHistogram> precomputed = new ConcurrentHashMap<>();
+
     HistogramManager() {}
 
     private String getKey(final ChannelDisplayInfo channel) {
@@ -86,14 +88,14 @@ class HistogramManager {
         logger.debug("Building {} histograms for {}", channelsToProcess.size(), server.getPath());
         long startTime = System.currentTimeMillis();
 
-        // Count number of pixels
-        long nPixels = countPixels(imgList.values());
-
-        // Determine stride so that we subsample to have no more than approx TARGET_HISTOGRAM_N_PIXELS values
-        int stride = (int) Math.max(Math.ceil((double)nPixels / TARGET_HISTOGRAM_N_PIXELS), 1);
+        int stride = getStride(imgList);
 
         for (SingleChannelDisplayInfo channel : channelsToProcess) {
-            var histogram = createHistogram(channel, imgList, stride, true);
+            var ready = precomputed.remove(channel);
+            if (ready == null)
+                ready = createHistogram(channel, imgList, stride);
+            updateMinMaxAllowed(channel, ready);
+            var histogram = ready.histogram();
             map.put(getKey(channel), new HistogramForRegions(histogram, imgList.keySet()));
         }
         long endTime = System.currentTimeMillis();
@@ -102,17 +104,54 @@ class HistogramManager {
 
 
     /**
+     * Create the histograms that {@link #updateChannels(ImageServer, Collection, Map)} will need, without changing
+     * anything about the channels. This is the slow part of the work, and can be done in any thread.
+     * @param channels the channels
+     * @param images the images to use
+     */
+    void precompute(final Collection<? extends ChannelDisplayInfo> channels, final Map<RegionRequest, BufferedImage> images) {
+        if (images.isEmpty())
+            return;
+        int stride = getStride(images);
+        channels.parallelStream().forEach(channel -> {
+            if (channel instanceof SingleChannelDisplayInfo singleChannel)
+                precomputed.put(singleChannel, createHistogram(singleChannel, images, stride));
+        });
+    }
+
+    /**
+     * Determine the stride so that we subsample to have no more than approx TARGET_HISTOGRAM_N_PIXELS values
+     */
+    private static int getStride(final Map<RegionRequest, BufferedImage> images) {
+        long nPixels = countPixels(images.values());
+        return (int) Math.max(Math.ceil((double)nPixels / TARGET_HISTOGRAM_N_PIXELS), 1);
+    }
+
+    private record NewHistogram(Histogram histogram, double minValue, double maxValue, double downsample) {}
+
+    /**
+     * If we have more than an 8-bit image, set the display range according to actual values - with additional scaling if we downsampled
+     */
+    private static void updateMinMaxAllowed(SingleChannelDisplayInfo channel, NewHistogram created) {
+        if (channel instanceof ChannelDisplayInfo.ModifiableChannelDisplayInfo modifiableChannelDisplayInfo) {
+            float scale = created.downsample() < 2 ? 1 : 1.5f;
+            if (!created.histogram().isInteger() || Math.max(Math.abs(channel.getMaxAllowed()), Math.abs(channel.getMinAllowed())) > 4096) {
+                modifiableChannelDisplayInfo.setMinMaxAllowed(
+                        (float) Math.min(0, created.minValue()) * scale, (float) Math.max(0, created.maxValue()) * scale);
+            }
+        }
+    }
+
+    /**
      * Create a histogram for a single channel.
      * @param channel the channel to use
      * @param images the images to use
      * @param stride the stride for subsampling
-     * @param permitMinMaxUpdate if true, the min/max values of the channel can be updated based upon the values
-     *                           that were extracted.
      * @return a new histogram for the channel based on the (possibly subsampled) pixels from the images
      */
-    private Histogram createHistogram(SingleChannelDisplayInfo channel,
-                                      Map<RegionRequest, BufferedImage> images,
-                                      int stride, boolean permitMinMaxUpdate) {
+    private static NewHistogram createHistogram(SingleChannelDisplayInfo channel,
+                                                Map<RegionRequest, BufferedImage> images,
+                                                int stride) {
         List<ArrayWrappers.ArrayWrapper> wrappers = new ArrayList<>();
         double minValue = Double.POSITIVE_INFINITY;
         double maxValue = Double.NEGATIVE_INFINITY;
@@ -143,16 +182,7 @@ class HistogramManager {
 
         var histogram = new Histogram(ArrayWrappers.concatenate(wrappers), NUM_BINS, minValue, maxValue);
 
-        // If we have more than an 8-bit image, set the display range according to actual values - with additional scaling if we downsampled
-        if (permitMinMaxUpdate && channel instanceof ChannelDisplayInfo.ModifiableChannelDisplayInfo modifiableChannelDisplayInfo) {
-            float scale = downsample < 2 ? 1 : 1.5f;
-            if (!histogram.isInteger() || Math.max(Math.abs(channel.getMaxAllowed()), Math.abs(channel.getMinAllowed())) > 4096) {
-                modifiableChannelDisplayInfo.setMinMaxAllowed(
-                        (float) Math.min(0, minValue) * scale, (float) Math.max(0, maxValue) * scale);
-            }
-        }
-
-        return histogram;
+        return new NewHistogram(histogram, minValue, maxValue, downsample);
     }
 
 

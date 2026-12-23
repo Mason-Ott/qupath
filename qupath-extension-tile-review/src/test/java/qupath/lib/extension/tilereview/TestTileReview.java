@@ -30,9 +30,9 @@ class TestTileReview {
 				 "stain": {"rbc": "raw"}}
 				""".formatted(format));
 		Files.writeString(dir.resolve("tiles.csv"), """
-				col,row,x,y,status,ink,rbc,glass,white,normalised,colour_change,he_fraction
-				0,0,0,0,kept,0.25,0.02,0.1,0.3,1.0,12.0,0.5
-				1,0,1000,0,background: bright,,,,,,,
+				col,row,x,y,status,ink,rbc,glass,white,normalised,colour_change,he_fraction,texture
+				0,0,0,0,kept,0.25,0.02,0.1,0.3,1.0,12.0,0.5,nan
+				1,0,1000,0,background: bright,,,,,,,,
 				""");
 		ImageIO.write(new BufferedImage(64, 32, BufferedImage.TYPE_3BYTE_BGR), "png", dir.resolve("overview.png").toFile());
 		writeZip(dir.resolve("final.zip"), "0_0.jpg", "jpg", BufferedImage.TYPE_3BYTE_BGR);

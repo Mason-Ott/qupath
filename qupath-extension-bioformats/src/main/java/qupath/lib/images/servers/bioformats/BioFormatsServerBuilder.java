@@ -96,6 +96,15 @@ public class BioFormatsServerBuilder implements ImageServerBuilder<BufferedImage
         return null;
     }
 
+    @Override
+    public float getMaxSupportLevel(URI uri, String... args) {
+        // Opening the file can increase the support level, but only if it contains OME-TIFF
+        String path = uri.getPath();
+        if (path != null && path.toLowerCase().endsWith(".svs"))
+            return supportLevel(uri, args);
+        return Float.MAX_VALUE;
+    }
+
     private static float supportLevel(URI uri, String... args) {
 
         // We also can't do anything if Bio-Formats isn't installed

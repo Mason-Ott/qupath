@@ -23,9 +23,6 @@
 
 package qupath.lib.images.servers;
 
-import org.locationtech.jts.geom.Envelope;
-import org.locationtech.jts.index.SpatialIndex;
-import org.locationtech.jts.index.quadtree.Quadtree;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import qupath.lib.images.servers.ImageServerBuilder.ServerBuilder;
@@ -36,7 +33,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -292,89 +288,96 @@ public abstract class AbstractImageServer<T> implements ImageServer<T> {
 	
 	
 	
-	private DefaultTileRequestManager tileRequestManager;
+	private GridTileRequestManager tileRequestManager;
 	
 	@Override
 	public synchronized TileRequestManager getTileRequestManager() {
 		if (tileRequestManager == null || tileRequestManager.currentMetadata != getMetadata()) {
-			tileRequestManager = new DefaultTileRequestManager(TileRequest.getAllTileRequests(this));
+			tileRequestManager = new GridTileRequestManager();
 		}
 		return tileRequestManager;
 	}
 	
 	
-	private class DefaultTileRequestManager implements TileRequestManager {
-		
-		private final Collection<TileRequest> allTiles;
-		private final Map<String, SpatialIndex> tiles = new LinkedHashMap<>();
-		private final ImageServerMetadata currentMetadata;
-		
-		private String getKey(TileRequest tile) {
-			return getKey(tile.getLevel(), tile.getZ(), tile.getT());
-		}
-		
-		private String getKey(int level, int z, int t) {
-			return level + ":" + z + ":" + t;
-		}
-		
-		DefaultTileRequestManager(Collection<TileRequest> tiles) {
-			currentMetadata = getMetadata();
-			allTiles = Collections.unmodifiableList(new ArrayList<>(tiles));
-			for (var tile : allTiles) {
-				var key = getKey(tile);
-                var spatialIndex = this.tiles.computeIfAbsent(key, k -> new Quadtree());
-				spatialIndex.insert(getEnvelope(tile.getRegionRequest()), tile);
-			}
-		}
-		
+	/**
+	 * Finds the tiles of the regular grid that {@link TileRequest#getAllTileRequests(ImageServer)} creates by
+	 * calculating where they are. A whole slide image can have hundreds of thousands of tiles, so creating them all
+	 * is a noticeable delay when opening it.
+	 */
+	private class GridTileRequestManager implements TileRequestManager {
+
+		private final ImageServerMetadata currentMetadata = getMetadata();
+		private final int tileWidth = currentMetadata.getPreferredTileWidth();
+		private final int tileHeight = currentMetadata.getPreferredTileHeight();
+		private final double[] downsamples = getPreferredDownsamples();
+		private Collection<TileRequest> allTiles;
+
 		@Override
-		public Collection<TileRequest> getAllTileRequests() {
+		public synchronized Collection<TileRequest> getAllTileRequests() {
+			if (allTiles == null)
+				allTiles = Collections.unmodifiableList(new ArrayList<>(TileRequest.getAllTileRequests(AbstractImageServer.this)));
 			return allTiles;
-		}
-		
-		@Override
-		public TileRequest getTileRequest(int level, int x, int y, int z, int t) {
-			var key = getKey(level, z, t);
-			var spatialIndex = tiles.get(key);
-			if (spatialIndex != null) {
-				for (var obj : spatialIndex.query(new Envelope(x, x, y, y))) {
-					TileRequest tile = (TileRequest)obj;
-					if (tile.getLevel() == level && tile.getRegionRequest().contains(x, y, z, t))
-						return tile;
-				}				
-			}
-			return null;
-		}
-		
-		private Envelope getEnvelope(ImageRegion region) {
-			return new Envelope(
-					region.getX(),
-					region.getX() + region.getWidth(),
-					region.getY(),
-					region.getY() + region.getHeight());
-		}
-		
-		@Override
-		public List<TileRequest> getTileRequests(RegionRequest request) {
-			int level = ServerTools.getPreferredResolutionLevel(AbstractImageServer.this, request.getDownsample());
-			var key = getKey(level, request.getZ(), request.getT());
-			var spatialIndex = tiles.get(key);
-			var list = new ArrayList<TileRequest>();
-			if (spatialIndex != null) {
-				for (var obj : spatialIndex.query(getEnvelope(request))) {
-					TileRequest tile = (TileRequest)obj;
-					if (request.intersects(tile.getRegionRequest()))
-						list.add(tile);
-				}	
-			}
-			return list;
 		}
 
 		@Override
 		public Collection<TileRequest> getTileRequestsForLevel(int level) {
-			return getAllTileRequests().stream().filter(t -> t.getLevel() == level).toList();
+			if (level < 0 || level >= downsamples.length)
+				return List.of();
+			var list = new ArrayList<TileRequest>();
+			for (int t = 0; t < nTimepoints(); t++) {
+				for (int z = 0; z < nZSlices(); z++)
+					addTiles(level, z, t, 0, 0, getWidth(), getHeight(), list);
+			}
+			return Collections.unmodifiableList(list);
 		}
-		
+
+		@Override
+		public TileRequest getTileRequest(int level, int x, int y, int z, int t) {
+			if (level < 0 || level >= downsamples.length)
+				return null;
+			var list = new ArrayList<TileRequest>();
+			addTiles(level, z, t, x, y, x, y, list);
+			for (var tile : list) {
+				if (tile.getRegionRequest().contains(x, y, z, t))
+					return tile;
+			}
+			return null;
+		}
+
+		@Override
+		public List<TileRequest> getTileRequests(RegionRequest request) {
+			int level = ServerTools.getPreferredResolutionLevel(AbstractImageServer.this, request.getDownsample());
+			var list = new ArrayList<TileRequest>();
+			addTiles(level, request.getZ(), request.getT(), request.getMinX(), request.getMinY(), request.getMaxX(), request.getMaxY(), list);
+			list.removeIf(tile -> !request.intersects(tile.getRegionRequest()));
+			return list;
+		}
+
+		/**
+		 * Add all tiles that could overlap with a region given in full-resolution pixels. Coordinates are rounded
+		 * when converting between levels, so this includes one tile more on each side: the caller should check.
+		 */
+		private void addTiles(int level, int z, int t, int minX, int minY, int maxX, int maxY, List<TileRequest> list) {
+			if (z < 0 || z >= nZSlices() || t < 0 || t >= nTimepoints())
+				return;
+			var resolution = currentMetadata.getLevel(level);
+			double downsample = downsamples[level];
+			int nCols = Math.ceilDiv(resolution.getWidth(), tileWidth);
+			int nRows = Math.ceilDiv(resolution.getHeight(), tileHeight);
+			int col0 = Math.max(0, (int)Math.floor(minX / downsample / tileWidth) - 1);
+			int row0 = Math.max(0, (int)Math.floor(minY / downsample / tileHeight) - 1);
+			int col1 = Math.min(nCols - 1, (int)Math.floor(maxX / downsample / tileWidth) + 1);
+			int row1 = Math.min(nRows - 1, (int)Math.floor(maxY / downsample / tileHeight) + 1);
+			for (int row = row0; row <= row1; row++) {
+				for (int col = col0; col <= col1; col++) {
+					int x = col * tileWidth;
+					int y = row * tileHeight;
+					list.add(TileRequest.createInstance(AbstractImageServer.this, level, ImageRegion.createInstance(
+							x, y, Math.min(tileWidth, resolution.getWidth() - x), Math.min(tileHeight, resolution.getHeight() - y), z, t)));
+				}
+			}
+		}
+
 	}
 
 }
