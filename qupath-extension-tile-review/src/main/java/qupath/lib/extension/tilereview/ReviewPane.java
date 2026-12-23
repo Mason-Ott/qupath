@@ -95,6 +95,7 @@ class ReviewPane {
 	private final Label checked = wrapped("");
 	/** Null if the corrections of this slide can't be used; then they are not written either. */
 	private Corrections corrections;
+	private ReviewTile lastAnswered;
 	/** The tiles of the random check while it is going on, otherwise empty. */
 	private List<ReviewTile> checking = List.of();
 
@@ -113,9 +114,28 @@ class ReviewPane {
 	ReviewPane(QuPathGUI qupath, Runnable showTab) {
 		this.qupath = qupath;
 		this.showTab = showTab;
-		window = new TileWindow(qupath.getStage(), this::step, this::answer, () -> {
-			stopChecking();
-			select(null);
+		window = new TileWindow(qupath.getStage(), new TileWindow.Owner() {
+			@Override
+			public void step(int direction) {
+				ReviewPane.this.step(direction);
+			}
+
+			@Override
+			public void answer(Corrections.Answer answer, boolean goOn) {
+				ReviewPane.this.answer(answer, goOn);
+			}
+
+			@Override
+			public void back() {
+				if (overlay != null && lastAnswered != null)
+					goTo(lastAnswered);
+			}
+
+			@Override
+			public void closed() {
+				stopChecking();
+				select(null);
+			}
 		});
 
 		var open = new Button("Open slide...");
@@ -518,6 +538,8 @@ class ReviewPane {
 		window.hide();
 		stopChecking();
 		corrections = null;
+		lastAnswered = null;
+		window.setLast("");
 		if (overlay == null)
 			return;
 		viewer.getCustomOverlayLayers().remove(overlay);
@@ -641,7 +663,7 @@ class ReviewPane {
 		return !checking.isEmpty() && corrections.get(tile) == null;
 	}
 
-	private void answer(Corrections.Answer answer) {
+	private void answer(Corrections.Answer answer, boolean goOn) {
 		if (overlay == null || corrections == null || overlay.selected == null)
 			return;
 		var tile = overlay.selected;
@@ -653,15 +675,30 @@ class ReviewPane {
 			Dialogs.showErrorMessage("Tile review", "The correction was not saved: " + e.getMessage());
 			return;
 		}
+		lastAnswered = tile;
+		window.setLast(answer == null ? "" : "Last: " + answer.verdict().id()
+				+ (answer.reason() == null ? "" : ", " + answer.reason()) + "  (Backspace to go back)");
 		describeCorrections();
-		if (first && answer != null)
+		if (first && answer != null && goOn)
 			nextUnanswered();
-		else if (checking.isEmpty())
-			window.describe();
-		else
+		else if (!checking.isEmpty())
 			open(tile);
+		else if (answer != null && goOn && hasNext())
+			step(1);
+		else
+			window.describe();
 		if (overlay != null)
 			overlay.repaint();
+	}
+
+	private boolean hasNext() {
+		int order = order(overlay.selected);
+		return overlay.review.tiles.stream().anyMatch(t -> order(t) > order && filter.shows(t));
+	}
+
+	/** Position in the grid, row by row. */
+	private int order(ReviewTile tile) {
+		return tile.row() * overlay.review.columns + tile.col();
 	}
 
 	private void toggleChecking() {
@@ -784,9 +821,8 @@ class ReviewPane {
 		var selected = overlay.selected;
 		if (selected != null) {
 			// The selected tile may have been filtered out: go on from where it was
-			int order = selected.row() * overlay.review.columns + selected.col();
-			var after = tiles.stream().filter(t -> direction * Integer.compare(
-					t.row() * overlay.review.columns + t.col(), order) > 0).toList();
+			int order = order(selected);
+			var after = tiles.stream().filter(t -> direction * Integer.compare(order(t), order) > 0).toList();
 			if (!after.isEmpty())
 				index = tiles.indexOf(direction > 0 ? after.getFirst() : after.getLast());
 		}

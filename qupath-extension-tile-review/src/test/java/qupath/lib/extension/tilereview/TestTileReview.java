@@ -172,4 +172,26 @@ class TestTileReview {
 		}
 	}
 
+	@Test
+	void picksOnlyTheConnectedArea() {
+		var raw = new BufferedImage(50, 50, BufferedImage.TYPE_INT_RGB);
+		var g = raw.createGraphics();
+		g.setColor(java.awt.Color.PINK);
+		g.fillRect(0, 0, 50, 50);
+		g.setColor(java.awt.Color.BLUE);
+		g.fillRect(10, 0, 5, 50);
+		g.fillRect(30, 0, 5, 50);
+		g.dispose();
+		var mask = new BufferedImage(50, 50, BufferedImage.TYPE_BYTE_GRAY);
+		TileWindow.pickArea(raw, mask, 12, 25, 60, 1);
+		var raster = mask.getRaster();
+		assertEquals(1, raster.getSample(12, 0, 0));
+		assertEquals(1, raster.getSample(8, 25, 0), "The edge is included");
+		assertEquals(0, raster.getSample(7, 25, 0));
+		assertEquals(0, raster.getSample(32, 25, 0), "Ink that isn't connected is left");
+		TileWindow.pickArea(raw, mask, 12, 25, 60, 0);
+		assertEquals(0, raster.getSample(12, 25, 0));
+		TileWindow.pickArea(raw, mask, 50, 25, 60, 1);
+	}
+
 }
