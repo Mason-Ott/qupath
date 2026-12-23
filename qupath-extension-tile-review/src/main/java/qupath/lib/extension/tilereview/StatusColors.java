@@ -10,6 +10,7 @@ class StatusColors {
 
 	private static final Map<String, Color> COLORS = Map.ofEntries(
 			Map.entry("kept", new Color(0x009E73)),
+			Map.entry("too little tissue", new Color(0xE69F00)),
 			Map.entry("low H&E colour", new Color(0xE69F00)),
 			Map.entry("black ink", new Color(0xCC1FA0)),
 			Map.entry("black line", new Color(0xD5400A)),

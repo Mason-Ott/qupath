@@ -808,6 +808,9 @@ class TileWindow {
 		var v = tile.values();
 		var quality = review.filters.has("tile_quality") && review.filters.get("tile_quality").isJsonObject()
 				? review.filters.getAsJsonObject("tile_quality") : new JsonObject();
+		if (v.containsKey("tissue"))
+			lines.add("Tissue after masking: " + percent(v.get("tissue"))
+					+ limit(review.filters, "min_tissue_after_masking", "at least", true) + ".");
 		if (v.containsKey("he_fraction"))
 			lines.add("H&E colour: " + percent(v.get("he_fraction"))
 					+ limit(review.filters, "min_he_fraction", "at least", true) + ".");
