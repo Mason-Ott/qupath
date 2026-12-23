@@ -47,7 +47,7 @@ class StampRunner {
 		String tag() throws IOException {
 			var files = new ArrayList<Path>();
 			try (Stream<Path> code = Files.walk(stamp.resolve("src/stamp/preprocessing"))) {
-				code.filter(p -> p.toString().endsWith(".py")).sorted().forEach(files::add);
+				code.filter(p -> p.toString().endsWith(".py") || p.toString().endsWith(".json")).sorted().forEach(files::add);
 			}
 			files.add(stamp.resolve(SCRIPT));
 			files.add(config);

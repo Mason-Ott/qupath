@@ -10,7 +10,8 @@ It looks for the STAMP repository (installed with `uv sync`) in and next to your
 folder, and uses its `docs/tile-quality-config.yaml`. Under **Settings** you can choose another STAMP folder,
 config, stain reference image, or place for the reviews (`~/tile-reviews`), or stop reviews being made by
 themselves. If the config's stain reference isn't on this computer, the tiles are shown without stain
-normalisation, with a button to choose the image.
+normalisation, with a button to choose the image. STAMP's `scripts/save_stain_reference.py` saves the numbers it
+needs from that image in the repository, so other computers don't need the image.
 
 Colour slides without an image type are set to H&E, so QuPath doesn't ask. To prepare many slides at once:
 
