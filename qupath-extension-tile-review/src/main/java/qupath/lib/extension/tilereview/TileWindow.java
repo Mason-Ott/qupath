@@ -958,7 +958,7 @@ class TileWindow {
 				markedByRules(review, review.readMask(tile)), marks);
 	}
 
-	private static BufferedImage scale(BufferedImage img, int size) {
+	static BufferedImage scale(BufferedImage img, int size) {
 		var out = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
 		var g = out.createGraphics();
 		g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,

@@ -42,8 +42,12 @@ class ReviewOverlay extends AbstractOverlay {
 	private static final double DETAIL_PX = 64;
 	/** Tiles narrower than this on screen are filled, since an outline would be all there is to see. */
 	private static final double FILL_PX = 8;
-	/** About 200 kB each. */
+	/** Larger tiles are kept at this size, and at their own only where they are drawn larger than this. */
+	private static final int SMALL_PX = 224;
+	/** Tiles of up to {@link #SMALL_PX}: about 200 kB each. */
 	private static final int CACHE_TILES = 1200;
+	/** Larger tiles: about 800 kB each at 448 px. A 4K screen shows up to 200 at the size where they are used. */
+	private static final int CACHE_LARGE = 250;
 
 	private final QuPathViewer viewer;
 	final SlideReview review;
@@ -64,13 +68,10 @@ class ReviewOverlay extends AbstractOverlay {
 
 	private final ExecutorService pool = Executors.newFixedThreadPool(4,
 			ThreadTools.createThreadFactory("tile-review-", true));
-	private final Map<ReviewTile, BufferedImage> cache = Collections.synchronizedMap(
-			new LinkedHashMap<>(256, 0.75f, true) {
-				@Override
-				protected boolean removeEldestEntry(Map.Entry<ReviewTile, BufferedImage> eldest) {
-					return size() > CACHE_TILES;
-				}
-			});
+	private final Map<ReviewTile, BufferedImage> cache = newCache(CACHE_TILES);
+	private final Map<ReviewTile, BufferedImage> largeCache = newCache(CACHE_LARGE);
+	/** Whether the review's tiles are larger than {@link #SMALL_PX}, known once one has been read. */
+	private volatile boolean largeTiles;
 	/** The corrected tiles, as the user's marks would make them. */
 	private final Map<String, BufferedImage> own = new ConcurrentHashMap<>();
 	/** Increased when marks change, so that a picture made from older ones isn't kept. */
@@ -87,6 +88,15 @@ class ReviewOverlay extends AbstractOverlay {
 		this.filter = filter;
 	}
 
+	private static Map<ReviewTile, BufferedImage> newCache(int tiles) {
+		return Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, true) {
+			@Override
+			protected boolean removeEldestEntry(Map.Entry<ReviewTile, BufferedImage> eldest) {
+				return size() > tiles;
+			}
+		});
+	}
+
 	void repaint() {
 		viewer.repaint();
 	}
@@ -101,6 +111,7 @@ class ReviewOverlay extends AbstractOverlay {
 	void close() {
 		pool.shutdownNow();
 		cache.clear();
+		largeCache.clear();
 		try {
 			review.close();
 		} catch (IOException e) {
@@ -174,6 +185,7 @@ class ReviewOverlay extends AbstractOverlay {
 
 	private void paintTiles(Graphics2D g, double downsample, int col0, int row0, int col1, int row1) {
 		boolean detail = review.tilePx / downsample >= DETAIL_PX;
+		boolean large = review.tilePx / downsample > SMALL_PX;
 		int s = review.tilePx;
 		int o = review.overviewTilePx();
 		for (int row = row0; row <= row1; row++) {
@@ -185,13 +197,20 @@ class ReviewOverlay extends AbstractOverlay {
 				var img = isOwn ? own.get(tile.key()) : detail ? cache.get(tile) : null;
 				if (isOwn && img == null)
 					requestOwn(tile);
+				if (large && largeTiles && !isOwn) {
+					var full = largeCache.get(tile);
+					if (full != null)
+						img = full;
+					else
+						request(tile, true);
+				}
 				if (img != null) {
 					g.drawImage(img, tile.x(), tile.y(), s, s, null);
 				} else {
 					g.drawImage(review.overview, tile.x(), tile.y(), tile.x() + s, tile.y() + s,
 							col * o, row * o, (col + 1) * o, (row + 1) * o, null);
 					if (detail && !isOwn)
-						request(tile);
+						request(tile, large);
 				}
 			}
 		}
@@ -264,7 +283,8 @@ class ReviewOverlay extends AbstractOverlay {
 		}
 	}
 
-	private void request(ReviewTile tile) {
+	/** Read a tile. {@code large}: also keep it at its own size if that is larger than {@link #SMALL_PX}. */
+	private void request(ReviewTile tile, boolean large) {
 		if (pool.isShutdown() || !requested.add(tile))
 			return;
 		pool.execute(() -> {
@@ -272,7 +292,14 @@ class ReviewOverlay extends AbstractOverlay {
 				var region = lastRegion;
 				if (region != null && !region.intersects(tile.x(), tile.y(), review.tilePx, review.tilePx))
 					return;
-				cache.put(tile, review.readFinal(tile));
+				var img = review.readFinal(tile);
+				if (img.getWidth() > SMALL_PX) {
+					largeTiles = true;
+					if (large)
+						largeCache.put(tile, img);
+					img = TileWindow.scale(img, SMALL_PX);
+				}
+				cache.put(tile, img);
 				// Many tiles arrive at once: one repaint shows them all
 				if (repaintQueued.compareAndSet(false, true)) {
 					Platform.runLater(() -> {
