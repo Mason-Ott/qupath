@@ -47,6 +47,11 @@ normalisation. Whether the tile should be kept follows from how much tissue your
 `Enter` (or `M`) says the marks are right, changed or not, and goes to the next tile; `Backspace` goes back to the
 last one. The up and down arrow keys move without checking the tile. Checked tiles get a green corner on the slide.
 
+**Tiles to check**: with a file `to-check.csv` in the reviews folder (columns `slide`, `col` and `row`, the slide without
+its extension), the tab shows how many of those tiles are done, and **Go through them** opens them one by one. `Enter`
+goes on to the next, and after the last one of a slide the next slide opens by itself. The slides must be in the folder
+of the slide opened last. Stop at any time: it goes on where you left off.
+
 - **Zoom**: scroll, or `+` and `-`; `0` shows the whole tile. Drag with the move tool (`H`) to move, or with any
   tool with the middle button or `Ctrl`.
   Far in, a grid shows the single pixels of the marks.

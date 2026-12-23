@@ -82,6 +82,46 @@ class TestTileReview {
 	}
 
 	@Test
+	void todoList(@TempDir Path dir) throws IOException {
+		assertNull(TodoList.read(dir));
+		var file = dir.resolve(TodoList.FILE);
+		// The first slide is done, and the second has a tile without an image
+		Files.writeString(file, """
+				slide,why,col,row
+				done,red pen,3,4
+				a,"blood",0,0
+				a,fold,1,0
+
+				b,fold,7,7
+				""");
+		Files.createDirectories(dir.resolve("corrections/done"));
+		Files.createFile(dir.resolve("corrections/done/3_4.png"));
+		var list = TodoList.read(dir);
+		assertEquals("a", list.nextSlide());
+		assertEquals("1 of 4 tiles done. 3 left on 2 slides, 2 of them on this one.", list.describe("a"));
+		var folder = Files.createDirectory(dir.resolve("a"));
+		write(folder, 1);
+		try (var review = new SlideReview(folder)) {
+			assertEquals(List.of("0_0"), list.tiles("a", review).stream().map(ReviewTile::key).toList());
+			assertEquals(List.of(), list.tiles("other", review));
+		}
+		list.setDone("a", "0_0", true);
+		list.setDone("a", "5_5", true); // not on the list
+		assertEquals(1, list.left("a"));
+		list.pass("a");
+		assertEquals("b", list.nextSlide());
+		list.setDone("b", "7_7", true);
+		assertNull(list.nextSlide());
+		assertTrue(list.describe("b").startsWith("3 of 4 tiles done. 1 left on 1 slide."), list.describe("b"));
+		assertTrue(list.describe("b").endsWith("Slides: a"), list.describe("b"));
+
+		Files.writeString(file, "slide,column\na,1\n");
+		assertThrows(IOException.class, () -> TodoList.read(dir));
+		Files.writeString(file, "slide,col,row\na,1,x\n");
+		assertThrows(IOException.class, () -> TodoList.read(dir));
+	}
+
+	@Test
 	void filters(@TempDir Path dir) throws IOException {
 		write(dir, 1);
 		try (var review = new SlideReview(dir)) {

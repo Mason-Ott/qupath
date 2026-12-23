@@ -4,6 +4,7 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -70,6 +71,8 @@ class ReviewPane {
 	private final StringProperty stampFolder = PathPrefs.createPersistentPreference("tileReviewStamp", "");
 	private final StringProperty config = PathPrefs.createPersistentPreference("tileReviewConfig", "");
 	private final StringProperty stainReference = PathPrefs.createPersistentPreference("tileReviewStain", "");
+	/** Where the last slide was, to find the others of the to-do list. */
+	private final StringProperty slidesFolder = PathPrefs.createPersistentPreference("tileReviewSlides", "");
 	private final BooleanProperty automatic = PathPrefs.createPersistentPreference("tileReviewAutomatic", true);
 
 	private final QuPathGUI qupath;
@@ -116,8 +119,20 @@ class ReviewPane {
 	/** Null if the corrections of this slide can't be used; then they are not written either. */
 	private Corrections corrections;
 	private ReviewTile lastDone;
-	/** The tiles of the random check while it is going on, otherwise empty. */
+	/** The tiles of the random check or the to-do list while it is going on, otherwise empty. */
 	private List<ReviewTile> checking = List.of();
+
+	private final VBox todoBox = new VBox(6);
+	private final Label todoText = wrapped("");
+	private final Button todoButton = new Button();
+	/** Null if there is no list. */
+	private TodoList todo;
+	/** When the list that was read last was written, or null. */
+	private FileTime todoTime;
+	/** Whether {@link #checking} has the tiles of the to-do list instead of the random check. */
+	private boolean doingTodo;
+	/** The slide being opened to go on with the list, or null. */
+	private Path todoSlide;
 
 	private StampRunner job;
 	/** Increased whenever another review (or none) is wanted, so that one still being read is not shown. */
@@ -231,7 +246,10 @@ class ReviewPane {
 		check.setOnAction(e -> toggleChecking());
 		score.setOnAction(e -> score());
 		content.setPadding(new Insets(10));
-		content.getChildren().setAll(new HBox(8, open, redo), message, findStamp, findStain, makeNow, running,
+		todoButton.setOnAction(e -> toggleTodo());
+		todoButton.managedProperty().bind(todoButton.visibleProperty());
+		todoBox.getChildren().setAll(heading("Tiles to check"), todoText, todoButton);
+		content.getChildren().setAll(new HBox(8, open, redo), todoBox, message, findStamp, findStain, makeNow, running,
 				controls, settings());
 		for (var node : content.getChildren())
 			node.managedProperty().bind(node.visibleProperty());
@@ -338,6 +356,10 @@ class ReviewPane {
 
 	/** The marks of the selected tile were saved or removed. */
 	private void marksSaved() {
+		if (todo != null && overlay != null && overlay.selected != null && corrections != null) {
+			todo.setDone(slideName(), overlay.selected.key(), corrections.hasMask(overlay.selected));
+			describeTodo();
+		}
 		describeCorrections();
 		if (overlay == null || overlay.selected == null)
 			return;
@@ -499,6 +521,8 @@ class ReviewPane {
 
 	private void settingsChanged() {
 		describeSettings();
+		todo = null;
+		todoTime = null;
 		stopJob();
 		load();
 	}
@@ -543,6 +567,13 @@ class ReviewPane {
 		var slide = currentSlide();
 		if (job != null && !jobSlide.equals(slide))
 			stopJob();
+		if (slide != null) {
+			if (slide.getParent() != null)
+				slidesFolder.set(slide.getParent().toString());
+			if (!slide.equals(todoSlide))
+				todoSlide = null;
+		}
+		readTodo();
 		viewer = qupath.getViewer();
 		if (viewer == null || viewer.getImageData() == null) {
 			show("Open a slide, or drag one into the window. Its review is made and shown by itself.");
@@ -631,6 +662,10 @@ class ReviewPane {
 		resetThresholds();
 		readCorrected();
 		showTab.run();
+		if (slide.equals(todoSlide)) {
+			todoSlide = null;
+			startTodo();
+		}
 	}
 
 	/** Reviews made by hand have no tag, and are left as they are. */
@@ -908,6 +943,7 @@ class ReviewPane {
 			return;
 		}
 		check.setText("Stop checking");
+		doingTodo = false;
 		describeCorrections();
 		nextUnchecked();
 	}
@@ -916,13 +952,134 @@ class ReviewPane {
 		if (checking.isEmpty())
 			return;
 		checking = List.of();
+		doingTodo = false;
+		describeTodo();
 		check.setText("Check random tiles");
 		describeCorrections();
 	}
 
+	/** The name reviews and corrections of the open slide have. */
+	private String slideName() {
+		var slide = currentSlide();
+		return slide == null ? "" : nameWithoutExtension(slide);
+	}
+
+	/** Read the to-do list if there is a new one. */
+	private void readTodo() {
+		String problem = null;
+		var file = reviewsFolder().resolve(TodoList.FILE);
+		try {
+			var time = Files.exists(file) ? Files.getLastModifiedTime(file) : null;
+			if (time == null || !time.equals(todoTime)) {
+				todo = null;
+				todo = TodoList.read(reviewsFolder());
+				todoTime = time;
+			}
+		} catch (IOException e) {
+			logger.warn("Could not read the to-do list", e);
+			problem = "The list can't be used: " + e.getMessage();
+		}
+		describeTodo();
+		if (problem != null) {
+			todoText.setText(problem);
+			todoBox.setVisible(true);
+		}
+	}
+
+	private void describeTodo() {
+		todoBox.setVisible(todo != null);
+		if (todo == null) {
+			todoButton.setVisible(false);
+			return;
+		}
+		todoText.setText(todo.describe(slideName()));
+		todoButton.setText(doingTodo ? "Stop" : "Go through them");
+		todoButton.setVisible(doingTodo || todo.nextSlide() != null);
+	}
+
+	private void toggleTodo() {
+		if (doingTodo) {
+			window.hide();
+			stopChecking();
+			select(null);
+		} else if (overlay != null && corrections != null && todo.left(slideName()) > 0) {
+			stopChecking();
+			startTodo();
+		} else {
+			if (todo.left(slideName()) > 0) {
+				if (job != null) {
+					// Starts once the review is made
+					todoSlide = jobSlide;
+					return;
+				}
+				// Its review or corrections can't be used, which the tab says
+				todo.pass(slideName());
+			}
+			nextTodoSlide();
+		}
+	}
+
+	/** Go through the listed tiles of the open slide, and then on to the next one. */
+	private void startTodo() {
+		if (todo == null)
+			return;
+		checking = corrections == null ? List.of() : todo.tiles(slideName(), overlay.review);
+		doingTodo = !checking.isEmpty();
+		describeTodo();
+		if (doingTodo) {
+			describeCorrections();
+			nextUnchecked();
+		} else {
+			todo.pass(slideName());
+			nextTodoSlide();
+		}
+	}
+
+	private void nextTodoSlide() {
+		String name;
+		while ((name = todo.nextSlide()) != null) {
+			var slide = findSlide(name);
+			if (slide != null) {
+				todoSlide = slide;
+				try {
+					if (!qupath.openImage(qupath.getViewer(), slide.toString()))
+						todoSlide = null;
+				} catch (IOException e) {
+					logger.error("Could not open {}", slide, e);
+					todoSlide = null;
+				}
+				if (todoSlide != null)
+					return;
+			}
+			todo.pass(name);
+		}
+		describeTodo();
+	}
+
+	/** The slide with this name in the folder of the last one opened, or null. */
+	private Path findSlide(String name) {
+		if (slidesFolder.get().isBlank())
+			return null;
+		try (var files = Files.newDirectoryStream(Path.of(slidesFolder.get()),
+				f -> nameWithoutExtension(f).equals(name) && Files.isRegularFile(f))) {
+			var found = files.iterator();
+			return found.hasNext() ? found.next() : null;
+		} catch (IOException e) {
+			logger.warn("Could not look for {}", name, e);
+			return null;
+		}
+	}
+
 	private void nextUnchecked() {
 		var tile = checking.stream().filter(t -> !corrections.hasMask(t)).findFirst().orElse(null);
-		if (tile == null) {
+		if (tile == null && doingTodo) {
+			// What is still open here can't be done, such as tiles without an image
+			todo.pass(slideName());
+			window.hide();
+			stopChecking();
+			select(null);
+			nextTodoSlide();
+		} else if (tile == null) {
 			window.hide();
 			stopChecking();
 			select(null);
@@ -940,8 +1097,8 @@ class ReviewPane {
 		var text = String.format("%,d tiles checked on this slide.", corrections.count());
 		if (!checking.isEmpty()) {
 			long done = checking.stream().filter(corrections::hasMask).count();
-			text = String.format("Random check: %d of %d done. Correct the marks, then press Enter.",
-					done, checking.size());
+			text = String.format("%s: %d of %d done. Correct the marks, then press Enter.",
+					doingTodo ? "Listed tiles of this slide" : "Random check", done, checking.size());
 		}
 		checked.setText(text);
 	}
