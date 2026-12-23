@@ -47,7 +47,8 @@ normalisation. Whether the tile should be kept follows from how much tissue your
 `Enter` (or `M`) says the marks are right, changed or not, and goes to the next tile; `Backspace` goes back to the
 last one. The up and down arrow keys move without checking the tile. Checked tiles get a green corner on the slide.
 
-- **Zoom**: scroll, or `+` and `-`; `0` shows the whole tile. Drag with the middle button, or with `Ctrl`, to move.
+- **Zoom**: scroll, or `+` and `-`; `0` shows the whole tile. Drag with the move tool (`H`) to move, or with any
+  tool with the middle button or `Ctrl`.
   Far in, a grid shows the single pixels of the marks.
 - **Tools**: the wand (`W`) is chosen at first: like QuPath's own, it selects what looks alike around the mouse as you
   click or drag. There is also a pen (`P`) and an eraser (`E`), and the right button always erases. `Ctrl` and

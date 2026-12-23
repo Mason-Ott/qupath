@@ -74,7 +74,7 @@ class TileWindow {
 	private static final int GLASS_COLOR = 0x30A0FF;
 
 	private enum Tool {
-		WAND, PEN, ERASE
+		WAND, PEN, ERASE, MOVE
 	}
 
 	/** The pictures below the large one. FILTERING shows what the rules or the user marked. */
@@ -273,7 +273,7 @@ class TileWindow {
 
 	private void buildMaskTools() {
 		var row = new HBox(6, tool("Wand  (W)", Tool.WAND), tool("Pen  (P)", Tool.PEN),
-				tool("Erase  (E)", Tool.ERASE));
+				tool("Erase  (E)", Tool.ERASE), tool("Move  (H)", Tool.MOVE));
 		tools.selectedToggleProperty().addListener((v, o, n) -> {
 			if (n == null) {
 				// One is always chosen
@@ -309,6 +309,8 @@ class TileWindow {
 		tissue.setWrapText(true);
 		choose(Tool.WAND);
 		var size = new HBox(8, new Label("Size"), brush, wand);
+		size.managedProperty().bind(size.visibleProperty());
+		size.visibleProperty().bind(brush.visibleProperty().or(wand.visibleProperty()));
 		size.setAlignment(Pos.CENTER_LEFT);
 		help.setWrapText(true);
 		var done = button("Done, next tile  (Enter)", "The marks are right, whether you changed them or not", this::done);
@@ -343,11 +345,13 @@ class TileWindow {
 
 	private void updateSize() {
 		boolean isWand = selectedTool() == Tool.WAND;
-		help.setText((isWand ? "Click or drag: it selects what looks alike, inside the circle."
+		boolean isMove = selectedTool() == Tool.MOVE;
+		help.setText(isMove ? "Drag to move the picture. Scroll to zoom." : (isWand ? "Click or drag: it selects what looks alike, inside the circle."
 				: "Drag to draw.") + " Right button erases. Ctrl+scroll changes the size.\n"
 				+ "Scroll to zoom. Drag with the middle button, or Ctrl, to move.");
 		wand.setVisible(isWand);
-		brush.setVisible(!isWand);
+		brush.setVisible(!isWand && !isMove);
+		cursor.setVisible(false);
 		cursor.radiusProperty().bind((isWand ? wand : brush).valueProperty());
 		cursor.setStrokeWidth(isWand ? 0.5 : 1);
 	}
@@ -379,6 +383,7 @@ class TileWindow {
 				case W -> choose(Tool.WAND);
 				case P -> choose(Tool.PEN);
 				case E -> choose(Tool.ERASE);
+				case H -> choose(Tool.MOVE);
 				case ENTER, M -> done();
 				case PLUS, ADD, EQUALS -> zoomBy(1.5);
 				case MINUS, SUBTRACT -> zoomBy(1 / 1.5);
@@ -736,7 +741,8 @@ class TileWindow {
 			var tool = selectedTool();
 			lastX = e.getX();
 			lastY = e.getY();
-			panning = !drawing && (e.getButton() == MouseButton.MIDDLE || e.isShortcutDown());
+			panning = !drawing && (tool == Tool.MOVE || e.getButton() == MouseButton.MIDDLE || e.isShortcutDown());
+			moveCursor(e);
 			if (panning || drawing || corrections == null || loaded == null || loaded.mask == null || showRaw)
 				return;
 			mine.set(true);
@@ -760,6 +766,7 @@ class TileWindow {
 		});
 		canvas.addEventHandler(MouseEvent.MOUSE_RELEASED, e -> {
 			panning = false;
+			moveCursor(e);
 			if (!drawing)
 				return;
 			drawing = false;
@@ -770,7 +777,7 @@ class TileWindow {
 		canvas.addEventHandler(MouseEvent.MOUSE_EXITED, e -> cursor.setVisible(false));
 		canvas.addEventHandler(ScrollEvent.SCROLL, e -> {
 			double delta = e.getDeltaY();
-			if (e.isShortcutDown() && delta != 0) {
+			if (e.isShortcutDown() && delta != 0 && selectedTool() != Tool.MOVE) {
 				var slider = selectedTool() == Tool.WAND ? wand : brush;
 				slider.setValue(slider.getValue() * (delta > 0 ? 1.15 : 1 / 1.15));
 			} else if (delta != 0) {
@@ -786,6 +793,11 @@ class TileWindow {
 	}
 
 	private void moveCursor(MouseEvent e) {
+		if (panning || selectedTool() == Tool.MOVE) {
+			cursor.setVisible(false);
+			canvas.setCursor(panning ? Cursor.CLOSED_HAND : Cursor.OPEN_HAND);
+			return;
+		}
 		boolean canDraw = maskTools.isVisible() && !showRaw;
 		cursor.setVisible(canDraw);
 		canvas.setCursor(!canDraw ? Cursor.DEFAULT : selectedTool() == Tool.WAND ? Cursor.CROSSHAIR : Cursor.NONE);
