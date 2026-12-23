@@ -4,6 +4,7 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.List;
@@ -18,6 +19,7 @@ import javafx.beans.property.StringProperty;
 import javafx.event.EventHandler;
 import javafx.geometry.Insets;
 import javafx.scene.Node;
+import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
@@ -25,6 +27,7 @@ import javafx.scene.control.ProgressBar;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Separator;
 import javafx.scene.control.Slider;
+import javafx.scene.control.TextArea;
 import javafx.scene.control.TitledPane;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
@@ -35,6 +38,7 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 import javafx.scene.shape.Rectangle;
+import javafx.stage.Stage;
 import qupath.fx.dialogs.Dialogs;
 import qupath.fx.dialogs.FileChoosers;
 import qupath.lib.common.GeneralTools;
@@ -86,6 +90,14 @@ class ReviewPane {
 	private boolean draggingCurtain;
 	private boolean installing;
 
+	private final Button check = new Button("Check random tiles");
+	private final Button score = new Button("Score the rules");
+	private final Label checked = wrapped("");
+	/** Null if the corrections of this slide can't be used; then they are not written either. */
+	private Corrections corrections;
+	/** The tiles of the random check while it is going on, otherwise empty. */
+	private List<ReviewTile> checking = List.of();
+
 	private StampRunner job;
 	private Path jobSlide;
 
@@ -101,7 +113,10 @@ class ReviewPane {
 	ReviewPane(QuPathGUI qupath, Runnable showTab) {
 		this.qupath = qupath;
 		this.showTab = showTab;
-		window = new TileWindow(qupath.getStage(), this::step, () -> select(null));
+		window = new TileWindow(qupath.getStage(), this::step, this::answer, () -> {
+			stopChecking();
+			select(null);
+		});
 
 		var open = new Button("Open slide...");
 		open.setOnAction(e -> openSlide());
@@ -160,7 +175,11 @@ class ReviewPane {
 				heading("Only tiles with any of these"), changes,
 				new Separator(),
 				shown, new HBox(8, previous, next),
-				wrapped("Click a tile to see each step (with the Move tool)."));
+				wrapped("Click a tile to see each step and correct it (with the Move tool)."),
+				new Separator(),
+				heading("Correct the rules"), checked, new HBox(8, check, score));
+		check.setOnAction(e -> toggleChecking());
+		score.setOnAction(e -> score());
 		content.setPadding(new Insets(10));
 		content.getChildren().setAll(new HBox(8, open, redo), message, findStamp, findStain, makeNow, running,
 				controls, settings());
@@ -380,12 +399,26 @@ class ReviewPane {
 			make();
 			return;
 		}
+		String problem = null;
+		try {
+			corrections = new Corrections(
+					reviewsFolder().resolve("corrections").resolve(nameWithoutExtension(slide)), review);
+		} catch (IOException e) {
+			logger.warn("Corrections are off for {}", slide, e);
+			problem = "Corrections are off: " + e.getMessage();
+		}
+		check.setDisable(corrections == null);
 		overlay = new ReviewOverlay(viewer, review, filter);
+		overlay.corrections = corrections;
 		viewer.getCustomOverlayLayers().add(overlay);
 		viewer.getView().addEventFilter(MouseEvent.ANY, mouse);
 		qupath.getStage().addEventFilter(KeyEvent.ANY, keys);
 		fillStatuses(review);
-		show(String.join("\n", review.warnings));
+		var texts = new ArrayList<>(review.warnings);
+		if (problem != null)
+			texts.add(problem);
+		show(String.join("\n", texts));
+		describeCorrections();
 		findStain.setVisible(review.warnings.stream().anyMatch(w -> w.contains("stain reference")));
 		controls.setVisible(true);
 		applyView();
@@ -483,6 +516,8 @@ class ReviewPane {
 
 	private void unload() {
 		window.hide();
+		stopChecking();
+		corrections = null;
 		if (overlay == null)
 			return;
 		viewer.getCustomOverlayLayers().remove(overlay);
@@ -583,7 +618,7 @@ class ReviewPane {
 					&& qupath.getToolManager().getSelectedTool() == PathTools.MOVE) {
 				var point = viewer.componentPointToImagePoint(e.getX(), e.getY(), null, false);
 				var tile = overlay.review.tileAt(point.getX(), point.getY());
-				if (tile != null && filter.shows(tile))
+				if (tile != null && filter.shows(tile) && checking.isEmpty())
 					open(tile);
 			}
 		}
@@ -598,13 +633,148 @@ class ReviewPane {
 
 	private void open(ReviewTile tile) {
 		select(tile);
-		window.show(overlay.review, viewer.getServer(), tile);
+		window.show(overlay.review, viewer.getServer(), tile, corrections, isBlind(tile));
+	}
+
+	/** In the random check, the rules' decision shows once the tile has an answer. */
+	private boolean isBlind(ReviewTile tile) {
+		return !checking.isEmpty() && corrections.get(tile) == null;
+	}
+
+	private void answer(Corrections.Answer answer) {
+		if (overlay == null || corrections == null || overlay.selected == null)
+			return;
+		var tile = overlay.selected;
+		boolean first = isBlind(tile);
+		try {
+			corrections.set(tile, answer);
+		} catch (IOException e) {
+			logger.error("Could not save the correction", e);
+			Dialogs.showErrorMessage("Tile review", "The correction was not saved: " + e.getMessage());
+			return;
+		}
+		describeCorrections();
+		if (first && answer != null)
+			nextUnanswered();
+		else if (checking.isEmpty())
+			window.describe();
+		else
+			open(tile);
+		if (overlay != null)
+			overlay.repaint();
+	}
+
+	private void toggleChecking() {
+		if (!checking.isEmpty()) {
+			window.hide();
+			stopChecking();
+			select(null);
+			return;
+		}
+		if (overlay == null || corrections == null)
+			return;
+		try {
+			checking = corrections.sample();
+		} catch (IOException e) {
+			logger.error("Could not save the random check", e);
+			Dialogs.showErrorMessage("Tile review", "The random check could not be saved: " + e.getMessage());
+			return;
+		}
+		check.setText("Stop checking");
+		overlay.blind = true;
+		describeCorrections();
+		nextUnanswered();
+	}
+
+	private void stopChecking() {
+		if (checking.isEmpty())
+			return;
+		checking = List.of();
+		check.setText("Check random tiles");
+		if (overlay != null) {
+			overlay.blind = false;
+			overlay.repaint();
+		}
+		describeCorrections();
+	}
+
+	private void nextUnanswered() {
+		var tile = checking.stream().filter(t -> corrections.get(t) == null).findFirst().orElse(null);
+		if (tile == null) {
+			window.hide();
+			stopChecking();
+			select(null);
+			checked.setText("The random check of this slide is done. " + checked.getText());
+		} else {
+			goTo(tile);
+		}
+	}
+
+	private void describeCorrections() {
+		if (corrections == null) {
+			checked.setText("");
+			return;
+		}
+		var text = String.format("%,d tiles answered on this slide.", corrections.count());
+		if (!checking.isEmpty()) {
+			long done = checking.stream().filter(t -> corrections.get(t) != null).count();
+			text = String.format("Random check: %d of %d done. The results are hidden until you answer.",
+					done, checking.size());
+		}
+		checked.setText(text);
+	}
+
+	/** Score the rules on every corrected slide, and show the report. */
+	private void score() {
+		var setup = setup();
+		if (setup == null) {
+			show("STAMP was not found on this computer. It makes the report.", findStamp);
+			return;
+		}
+		score.setDisable(true);
+		var reviews = reviewsFolder();
+		Thread.ofPlatform().name("tile-review-score").daemon().start(() -> {
+			String text;
+			try {
+				text = StampRunner.score(setup.stamp(), reviews);
+			} catch (IOException e) {
+				logger.error("Could not score the rules", e);
+				text = e.toString();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				return;
+			}
+			var report = text;
+			Platform.runLater(() -> {
+				score.setDisable(false);
+				var area = new TextArea(report);
+				area.setEditable(false);
+				area.setStyle("-fx-font-family: monospace;");
+				var stage = new Stage();
+				stage.initOwner(qupath.getStage());
+				stage.setTitle("Score of the tile rules");
+				stage.setScene(new Scene(area, 760, 560));
+				stage.show();
+			});
+		});
+	}
+
+	private void goTo(ReviewTile tile) {
+		double half = overlay.review.tilePx / 2.0;
+		viewer.setCenterPixelLocation(tile.x() + half, tile.y() + half);
+		open(tile);
 	}
 
 	/** Open the next (1) or previous (-1) tile among those shown, and move the viewer to it. */
 	private void step(int direction) {
 		if (overlay == null)
 			return;
+		if (!checking.isEmpty()) {
+			int at = checking.indexOf(overlay.selected) + direction;
+			if (at >= 0 && at < checking.size())
+				goTo(checking.get(at));
+			return;
+		}
 		var tiles = overlay.review.tiles.stream().filter(filter::shows)
 				.sorted(Comparator.comparingInt(ReviewTile::row).thenComparingInt(ReviewTile::col))
 				.toList();
@@ -621,9 +791,7 @@ class ReviewPane {
 				index = tiles.indexOf(direction > 0 ? after.getFirst() : after.getLast());
 		}
 		var tile = tiles.get(index);
-		double half = overlay.review.tilePx / 2.0;
-		viewer.setCenterPixelLocation(tile.x() + half, tile.y() + half);
-		open(tile);
+		goTo(tile);
 	}
 
 }

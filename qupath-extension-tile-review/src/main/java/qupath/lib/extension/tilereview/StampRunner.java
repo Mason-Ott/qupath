@@ -29,6 +29,7 @@ class StampRunner {
 	private static final Logger logger = LoggerFactory.getLogger(StampRunner.class);
 
 	private static final String SCRIPT = "scripts/export_tile_review.py";
+	private static final String SCORE_SCRIPT = "scripts/score_tile_rules.py";
 	private static final String DEFAULT_CONFIG = "docs/tile-quality-config.yaml";
 
 	/**
@@ -138,6 +139,18 @@ class StampRunner {
 			Thread.currentThread().interrupt();
 			return null;
 		}
+	}
+
+	/** The report on how the rules do against the corrections. Takes a few seconds. */
+	static String score(Path stamp, Path reviews) throws IOException, InterruptedException {
+		var script = stamp.resolve(SCORE_SCRIPT);
+		if (!Files.isRegularFile(script))
+			return "This STAMP folder has no " + SCORE_SCRIPT + ": pull the latest version.";
+		var process = new ProcessBuilder(python(stamp).toString(), script.toString(), "--reviews", reviews.toString())
+				.directory(stamp.toFile()).redirectErrorStream(true).start();
+		var text = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+		process.waitFor();
+		return text;
 	}
 
 	synchronized void cancel() {

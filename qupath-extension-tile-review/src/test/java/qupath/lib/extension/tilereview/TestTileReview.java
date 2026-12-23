@@ -10,6 +10,7 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -117,6 +118,58 @@ class TestTileReview {
 		assertFalse(tag.equals(changedConfig));
 		Files.writeString(code, "x = 2");
 		assertFalse(changedConfig.equals(setup.tag()));
+	}
+
+	@Test
+	void correctionsSurviveANewReview(@TempDir Path dir) throws IOException {
+		var folder = dir.resolve("corrections/a");
+		write(dir, 1);
+		List<ReviewTile> sample;
+		try (var review = new SlideReview(dir)) {
+			var corrections = new Corrections(folder, review);
+			assertFalse(Files.exists(folder), "Looking must not write anything");
+			var tile = review.tiles.get(0);
+			corrections.set(tile, new Corrections.Answer(Corrections.Verdict.DROP, "fold"));
+			var mask = new BufferedImage(224, 224, BufferedImage.TYPE_BYTE_GRAY);
+			TileWindow.paintLine(mask, 10, 10, 50, 10, 3, 1);
+			corrections.setMask(tile, mask);
+			sample = corrections.sample();
+			assertEquals(2, sample.size());
+		}
+		write(dir, 1);
+		try (var review = new SlideReview(dir)) {
+			var corrections = new Corrections(folder, review);
+			var tile = review.tiles.get(0);
+			assertEquals(new Corrections.Answer(Corrections.Verdict.DROP, "fold"), corrections.get(tile));
+			assertNull(corrections.get(review.tiles.get(1)));
+			assertEquals(sample.stream().map(ReviewTile::key).toList(),
+					corrections.sample().stream().map(ReviewTile::key).toList());
+			var raster = corrections.readMask(tile).getRaster();
+			assertEquals(1, raster.getSample(30, 10, 0));
+			assertEquals(1, raster.getSample(30, 12, 0));
+			assertEquals(0, raster.getSample(30, 14, 0));
+			assertEquals(0, raster.getSample(60, 10, 0));
+			corrections.set(tile, null);
+			corrections.setMask(tile, null);
+			assertNull(new Corrections(folder, review).get(tile));
+			assertNull(corrections.readMask(tile));
+		}
+		try (var files = Files.list(folder)) {
+			assertEquals(1, files.count(), "No temporary files are left");
+		}
+	}
+
+	@Test
+	void unusableCorrectionsAreRefused(@TempDir Path dir) throws IOException {
+		write(dir, 1);
+		var file = Files.createDirectories(dir.resolve("c")).resolve("corrections.json");
+		try (var review = new SlideReview(dir)) {
+			for (var text : List.of("", "{broken", "{\"format\": 1, \"width\": 1900, \"height\": 1000, \"tile_px\": 500}")) {
+				Files.writeString(file, text);
+				assertThrows(IOException.class, () -> new Corrections(file.getParent(), review));
+				assertEquals(text, Files.readString(file));
+			}
+		}
 	}
 
 }

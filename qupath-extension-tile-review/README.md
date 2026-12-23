@@ -24,3 +24,20 @@ button (or the `` ` `` key) to see the raw slide. **Tiles by result** has a coun
 shows those tiles. **Only tiles with any of these** narrows them down to tiles with ink, red blood cells,
 and so on. With the Move tool, click a tile to see every step side by side; the arrow keys go to the
 next and previous tile shown.
+
+## Correcting the rules
+
+In the tile window, say what **should** happen to the tile, whatever the rules did: `K` keep, `D` drop, `1`-`7`
+drop with a reason, `U` unsure. With **Paint the mask** (`P`), the left button masks and the right button unmasks;
+`M` confirms a mask that is already right. Everything is saved at once, in `corrections/` in the reviews folder.
+Making a review again doesn't change it. Back this folder up: unlike the reviews, it can't be made again.
+
+**Check random tiles** goes through a few tiles of every result, with the rules' decision hidden until you answer.
+**Score the rules** reports how often the rules are wrong on all corrected slides. Its rates use only the random
+check, because tiles you correct while browsing were picked for looking wrong.
+
+To score other rules against the same answers, export the slides with another config and run, in STAMP:
+
+```
+python scripts/score_tile_rules.py --reviews new-reviews/ --corrections ~/tile-reviews/corrections
+```
