@@ -27,14 +27,14 @@ next and previous tile shown.
 
 ## Correcting the rules
 
-In the tile window, say what **should** happen to the tile, whatever the rules did: `K` keep, `D` drop, `1`-`7`
-drop with a reason, `U` unsure. The window then goes to the next tile; `Backspace` goes back to the last one
+In the tile window, say what **should** happen to the tile, whatever the rules did: `K` keep, or drop for
+too little tissue (`1`), too little tissue after masking (`2`) or blur (`3`); `U` unsure. The window then goes to the next tile; `Backspace` goes back to the last one
 answered, and the arrow keys move without answering. Click a small picture to see that step large, or hold
 `Space` to see the raw tile.
 
-To correct the mask, draw on the large picture: `B` draw, `E` erase, `A` pick area (click on ink to mask all of
-it, hold and drag to take in more). The right button always erases, scrolling changes the size, `Ctrl+Z` undoes,
-and `M` confirms a mask that is already right. Everything is saved at once, in `corrections/` in the reviews folder.
+Nothing else is a reason to drop a tile: ink, folds and debris should be marked as **not tissue** (`N`), which is
+masked, and **blood** (`R`) is kept but left out of the stain normalisation. To mark, draw on the large picture: `B` draw, `E` erase, `A` pick area (click to mark an area of one colour, hold and drag to take in more). The right button always erases, scrolling changes the size, `Ctrl+Z` undoes,
+and `M` confirms marks that are already right. Everything is saved at once, in `corrections/` in the reviews folder.
 Making a review again doesn't change it. Back this folder up: unlike the reviews, it can't be made again.
 
 **Check random tiles** goes through a few tiles of every result, with the rules' decision hidden until you answer.

@@ -129,7 +129,7 @@ class TestTileReview {
 			var corrections = new Corrections(folder, review);
 			assertFalse(Files.exists(folder), "Looking must not write anything");
 			var tile = review.tiles.get(0);
-			corrections.set(tile, new Corrections.Answer(Corrections.Verdict.DROP, "fold"));
+			corrections.set(tile, new Corrections.Answer(Corrections.Verdict.DROP, "blurred"));
 			var mask = new BufferedImage(224, 224, BufferedImage.TYPE_BYTE_GRAY);
 			TileWindow.paintLine(mask, 10, 10, 50, 10, 3, 1);
 			corrections.setMask(tile, mask);
@@ -140,7 +140,7 @@ class TestTileReview {
 		try (var review = new SlideReview(dir)) {
 			var corrections = new Corrections(folder, review);
 			var tile = review.tiles.get(0);
-			assertEquals(new Corrections.Answer(Corrections.Verdict.DROP, "fold"), corrections.get(tile));
+			assertEquals(new Corrections.Answer(Corrections.Verdict.DROP, "blurred"), corrections.get(tile));
 			assertNull(corrections.get(review.tiles.get(1)));
 			assertEquals(sample.stream().map(ReviewTile::key).toList(),
 					corrections.sample().stream().map(ReviewTile::key).toList());
@@ -192,6 +192,20 @@ class TestTileReview {
 		TileWindow.pickArea(raw, mask, 12, 25, 60, 0);
 		assertEquals(0, raster.getSample(12, 25, 0));
 		TileWindow.pickArea(raw, mask, 50, 25, 60, 1);
+	}
+
+	@Test
+	void tissueShareCountsBloodButNotMaskOrGlass() {
+		var found = new BufferedImage(10, 10, BufferedImage.TYPE_BYTE_GRAY);
+		var marks = new BufferedImage(10, 10, BufferedImage.TYPE_BYTE_GRAY);
+		for (int i = 0; i < 10; i++) {
+			found.getRaster().setSample(i, 0, 0, SlideReview.GLASS);
+			marks.getRaster().setSample(i, 0, 0, Corrections.MASKED); // already glass: not counted twice
+			marks.getRaster().setSample(i, 1, 0, Corrections.MASKED);
+			marks.getRaster().setSample(i, 2, 0, Corrections.BLOOD);
+		}
+		assertEquals(0.9, TileWindow.tissueShare(found, null), 1e-9);
+		assertEquals(0.8, TileWindow.tissueShare(found, marks), 1e-9);
 	}
 
 }

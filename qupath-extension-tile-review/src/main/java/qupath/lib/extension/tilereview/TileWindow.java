@@ -41,7 +41,6 @@ import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.input.ScrollEvent;
 import javafx.scene.layout.BorderPane;
-import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Pane;
 import javafx.scene.layout.Priority;
@@ -72,9 +71,12 @@ class TileWindow {
 	private static final int RBC_COLOR = 0x00E050;
 	private static final int GLASS_COLOR = 0x30A0FF;
 
-	/** The keys 1 to 9 drop the tile for these reasons. */
-	private static final List<String> REASONS = List.of("not tissue", "blurred", "ink", "fold", "blood",
-			"stain or wash", "debris");
+	/**
+	 * The only reasons to drop a tile, on the keys 1 to 3. Anything in it that isn't tissue (ink, folds, debris) is
+	 * masked instead, and blood is kept.
+	 */
+	private static final List<String> REASONS = List.of("too little tissue", "too little tissue after masking",
+			"blurred");
 
 	private enum Tool {
 		DRAW, ERASE, PICK
@@ -82,7 +84,7 @@ class TileWindow {
 
 	/** The pictures below the large one. The first is the one to draw on. */
 	private enum Step {
-		MASK("Tile and mask"), FOUND("Ink, blood, glass"), MASKED("After masking"), FINAL("Final"),
+		MASK("Tile and marks"), FOUND("Rules, with glass"), MASKED("After masking"), FINAL("Final"),
 		CHANGE("Colour change");
 
 		private final String label;
@@ -97,7 +99,7 @@ class TileWindow {
 		BufferedImage raw;
 		/** What preprocessing found: ink, blood and glass. */
 		BufferedImage found;
-		/** What should be masked: the user's correction if there is one, otherwise what the rules masked. */
+		/** The marks ({@link Corrections#MASKED}, {@link Corrections#BLOOD}): the user's if there are any, otherwise the rules'. */
 		BufferedImage mask;
 		BufferedImage finalTile;
 	}
@@ -136,6 +138,9 @@ class TileWindow {
 	private final VBox maskTools = new VBox(8);
 	private final ToggleGroup tools = new ToggleGroup();
 	private final Label sizeLabel = new Label("Size");
+	private final ToggleButton nonTissue = new ToggleButton("Not tissue  (N)");
+	private final ToggleButton blood = new ToggleButton("Blood  (R)");
+	private final Label tissue = new Label();
 	private final Label help = new Label();
 	private final Slider brush = new Slider(2, 80, 16);
 	private final Slider reach = new Slider(10, 150, 60);
@@ -155,7 +160,7 @@ class TileWindow {
 	private final ArrayDeque<BufferedImage> undo = new ArrayDeque<>();
 	private double lastX;
 	private double lastY;
-	/** While an area is being picked: the tile at the size of the mask, where it started, and 1 or 0. */
+	/** While an area is being picked: the tile at the size of the mask, where it started, and the mark. */
 	private BufferedImage pickFrom;
 	private double pickX;
 	private double pickY;
@@ -233,26 +238,18 @@ class TileWindow {
 
 	private void buildAnswers() {
 		var keep = answerButton("Keep  (K)", new Corrections.Answer(Corrections.Verdict.KEEP, null));
-		var drop = answerButton("Drop  (D)", new Corrections.Answer(Corrections.Verdict.DROP, null));
-		for (var button : List.of(keep, drop)) {
-			button.setPrefHeight(48);
-			HBox.setHgrow(button, Priority.ALWAYS);
-		}
-		var reasons = new GridPane(6, 6);
+		keep.setPrefHeight(44);
+		var buttons = new VBox(6, keep);
 		for (int i = 0; i < REASONS.size(); i++) {
-			var button = answerButton((i + 1) + "  " + REASONS.get(i),
+			var button = answerButton("Drop: " + REASONS.get(i) + "  (" + (i + 1) + ")",
 					new Corrections.Answer(Corrections.Verdict.DROP, REASONS.get(i)));
-			button.setAlignment(Pos.CENTER_LEFT);
-			button.setPrefWidth(SIDE / 2);
-			reasons.add(button, i % 2, i / 2);
+			button.setPrefHeight(32);
+			buttons.getChildren().add(button);
 		}
-		var unsure = answerButton("Unsure  (U)", new Corrections.Answer(Corrections.Verdict.UNSURE, null));
-		unsure.setPrefWidth(SIDE / 2);
-		reasons.add(unsure, REASONS.size() % 2, REASONS.size() / 2);
+		buttons.getChildren().add(answerButton("Unsure  (U)", new Corrections.Answer(Corrections.Verdict.UNSURE, null)));
 		goOn.setSelected(true);
 		goOn.setFocusTraversable(false);
-		answers.getChildren().setAll(heading("What should happen to this tile?"), new HBox(6, keep, drop),
-				new Label("Drop because of:"), reasons, goOn);
+		answers.getChildren().setAll(heading("What should happen to this tile?"), buttons, goOn);
 	}
 
 	private Button answerButton(String text, Corrections.Answer answer) {
@@ -284,15 +281,35 @@ class TileWindow {
 			slider.managedProperty().bind(slider.visibleProperty());
 			HBox.setHgrow(slider, Priority.ALWAYS);
 		}
+		// RadioButtons in effect: one of the two is always chosen
+		var marks = new ToggleGroup();
+		for (var button : List.of(nonTissue, blood)) {
+			button.setFocusTraversable(false);
+			button.setToggleGroup(marks);
+			button.setMaxWidth(Double.MAX_VALUE);
+			HBox.setHgrow(button, Priority.ALWAYS);
+		}
+		nonTissue.setTooltip(new Tooltip("Ink, folds, debris: masked, so the model sees white"));
+		blood.setTooltip(new Tooltip("Kept, but left out of the stain normalisation"));
+		marks.selectedToggleProperty().addListener((v, o, n) -> {
+			if (n == null) {
+				o.setSelected(true);
+				return;
+			}
+			nonTissue.setStyle(nonTissue.isSelected() ? "-fx-base: #ffe000;" : "");
+			blood.setStyle(blood.isSelected() ? "-fx-base: #00c050;" : "");
+		});
+		nonTissue.setSelected(true);
+		tissue.setWrapText(true);
 		cursor.radiusProperty().bind(brush.valueProperty());
 		updateSize();
 		var size = new HBox(8, sizeLabel, brush, reach);
 		size.setAlignment(Pos.CENTER_LEFT);
 		help.setWrapText(true);
-		maskTools.getChildren().setAll(new Separator(), heading("Is the mask (yellow) right?"), row, size, help,
+		maskTools.getChildren().setAll(new Separator(), heading("Is everything marked that should be?"), tissue, new HBox(6, nonTissue, blood), row, size, help,
 				new HBox(6, button("Undo", "Ctrl+Z", this::undo),
-						button("Reset", "Back to the mask of the rules", this::resetMask),
-						button("Mask is right  (M)", "Confirm the mask without changing it", this::saveMask)));
+						button("Reset", "Back to what the rules marked", this::resetMask),
+						button("Marks are right  (M)", "Confirm the marks without changing them", this::saveMask)));
 	}
 
 	private ToggleButton tool(String text, Tool tool) {
@@ -322,7 +339,7 @@ class TileWindow {
 		boolean pick = selectedTool() == Tool.PICK;
 		sizeLabel.setText(pick ? "Colour range" : "Brush size");
 		help.setText(selectedTool() == null ? "Choose a tool to change it. Hold Space to see the raw tile."
-				: pick ? "Click on ink to mask all of it. Hold and drag to take in more. Right button unmasks."
+				: pick ? "Click to mark an area of one colour. Hold and drag to take in more. Right button erases."
 				: "Scroll to change the size. Right button erases.");
 		reach.setVisible(pick);
 		brush.setVisible(!pick);
@@ -345,8 +362,9 @@ class TileWindow {
 				}
 				case SPACE -> setShowRaw(true);
 				case K -> give(new Corrections.Answer(Corrections.Verdict.KEEP, null));
-				case D -> give(new Corrections.Answer(Corrections.Verdict.DROP, null));
 				case U -> give(new Corrections.Answer(Corrections.Verdict.UNSURE, null));
+				case N -> nonTissue.setSelected(true);
+				case R -> blood.setSelected(true);
 				case B -> choose(Tool.DRAW);
 				case E -> choose(Tool.ERASE);
 				case A -> choose(Tool.PICK);
@@ -407,7 +425,7 @@ class TileWindow {
 					result.mask = corrections == null ? null : corrections.readMask(tile);
 					if (result.mask == null || result.mask.getWidth() != result.found.getWidth()
 							|| result.mask.getHeight() != result.found.getHeight())
-						result.mask = maskedByRules(review, result.found);
+						result.mask = markedByRules(review, result.found);
 				}
 			} catch (IOException | RuntimeException e) {
 				logger.warn("Could not load tile {}", tile.key(), e);
@@ -453,16 +471,14 @@ class TileWindow {
 		answers.setVisible(corrections != null);
 		var given = corrections == null ? null : corrections.get(current);
 		answerButtons.forEach((button, answer) -> {
-			// Drop stays lit with its reason
-			boolean on = given != null && (answer.equals(given)
-					|| answer.reason() == null && answer.verdict() == given.verdict());
+			boolean on = answer.equals(given);
 			var color = switch (answer.verdict()) {
 				case KEEP -> "#00875f";
 				case DROP -> "#c02030";
 				case UNSURE -> "#606060";
 			};
-			boolean main = answer.reason() == null && answer.verdict() != Corrections.Verdict.UNSURE;
-			var size = main ? "-fx-font-size: 1.2em; -fx-font-weight: bold;" : "";
+			boolean main = answer.verdict() != Corrections.Verdict.UNSURE;
+			var size = answer.verdict() == Corrections.Verdict.KEEP ? "-fx-font-size: 1.2em; -fx-font-weight: bold;" : "";
 			button.setStyle(size + (on ? "-fx-base: " + color + "; -fx-text-fill: white;"
 					: main ? "-fx-text-fill: " + color + ";" : ""));
 		});
@@ -472,7 +488,7 @@ class TileWindow {
 		}
 		var text = describe(review, current);
 		if (corrections != null && corrections.hasMask(current))
-			text = "\u2713 You corrected or confirmed this mask.\n" + text;
+			text = "\u2713 You corrected or confirmed these marks.\n" + text;
 		details.setText(text);
 	}
 
@@ -494,7 +510,7 @@ class TileWindow {
 			return loaded.raw;
 		return switch (step) {
 			case MASK -> highlight(loaded.raw, null, loaded.mask);
-			case FOUND -> highlight(loaded.raw, loaded.found, loaded.mask);
+			case FOUND -> highlight(loaded.raw, loaded.found, markedByRules(review, loaded.found));
 			case MASKED -> whiteOut(loaded.raw, loaded.mask);
 			case FINAL -> scale(loaded.finalTile, SIZE);
 			// At the size of the final tile, or the lost detail would hide the change of colour
@@ -510,6 +526,9 @@ class TileWindow {
 
 	/** Draw every picture again from what is loaded. */
 	private void refresh() {
+		if (loaded.mask != null)
+			tissue.setText("Tissue: " + percent(tissueShare(loaded.found, null)) + " before masking, "
+					+ percent(tissueShare(loaded.found, loaded.mask)) + " after");
 		refreshLarge();
 		var views = new ArrayList<Node>();
 		if (loaded.mask != null) {
@@ -531,15 +550,31 @@ class TileWindow {
 		previews.getChildren().setAll(views);
 	}
 
-	/** 1 where the rules mask: ink, and glass if the config says so. */
-	private static BufferedImage maskedByRules(SlideReview review, BufferedImage found) {
+	/** What the rules mark: ink is masked (and glass if the config says so), and blood is left as it is. */
+	private static BufferedImage markedByRules(SlideReview review, BufferedImage found) {
 		int bits = SlideReview.INK | (isTrue(review.filters, "mask_background") ? SlideReview.GLASS : 0);
 		var out = new BufferedImage(found.getWidth(), found.getHeight(), BufferedImage.TYPE_BYTE_GRAY);
 		for (int y = 0; y < out.getHeight(); y++) {
-			for (int x = 0; x < out.getWidth(); x++)
-				out.getRaster().setSample(x, y, 0, (found.getRaster().getSample(x, y, 0) & bits) != 0 ? 1 : 0);
+			for (int x = 0; x < out.getWidth(); x++) {
+				int here = found.getRaster().getSample(x, y, 0);
+				out.getRaster().setSample(x, y, 0, (here & bits) != 0 ? Corrections.MASKED
+						: (here & SlideReview.RBC) != 0 ? Corrections.BLOOD : 0);
+			}
 		}
 		return out;
+	}
+
+	/** Share of the tile that is tissue: not glass, and with marks also not masked. Blood counts as tissue. */
+	static double tissueShare(BufferedImage found, BufferedImage marks) {
+		int n = 0;
+		for (int y = 0; y < found.getHeight(); y++) {
+			for (int x = 0; x < found.getWidth(); x++) {
+				if ((found.getRaster().getSample(x, y, 0) & SlideReview.GLASS) == 0
+						&& (marks == null || marks.getRaster().getSample(x, y, 0) != Corrections.MASKED))
+					n++;
+			}
+		}
+		return n / (double)(found.getWidth() * found.getHeight());
 	}
 
 	private void installDrawing() {
@@ -550,7 +585,7 @@ class TileWindow {
 			undo.push(copy(loaded.mask));
 			if (undo.size() > 30)
 				undo.removeLast();
-			int value = tool == Tool.ERASE || e.getButton() == MouseButton.SECONDARY ? 0 : 1;
+			int value = tool == Tool.ERASE || e.getButton() == MouseButton.SECONDARY ? 0 : mark();
 			drawing = true;
 			if (tool == Tool.PICK) {
 				pickX = e.getX();
@@ -597,6 +632,10 @@ class TileWindow {
 		refreshLarge();
 	}
 
+	private int mark() {
+		return blood.isSelected() ? Corrections.BLOOD : Corrections.MASKED;
+	}
+
 	private void moveCursor(MouseEvent e) {
 		var tool = selectedTool();
 		cursor.setVisible(maskTools.isVisible() && (tool == Tool.DRAW || tool == Tool.ERASE));
@@ -606,7 +645,7 @@ class TileWindow {
 
 	/** Draw from the last position to this one. */
 	private void stroke(MouseEvent e) {
-		int value = selectedTool() == Tool.ERASE || e.isSecondaryButtonDown() ? 0 : 1;
+		int value = selectedTool() == Tool.ERASE || e.isSecondaryButtonDown() ? 0 : mark();
 		double scale = loaded.mask.getWidth() / VIEW;
 		paintLine(loaded.mask, lastX * scale, lastY * scale, e.getX() * scale, e.getY() * scale,
 				brush.getValue() * scale, value);
@@ -690,7 +729,7 @@ class TileWindow {
 		if (loaded == null || loaded.mask == null)
 			return;
 		undo.push(copy(loaded.mask));
-		loaded.mask = maskedByRules(review, loaded.found);
+		loaded.mask = markedByRules(review, loaded.found);
 		store(null);
 		refresh();
 	}
@@ -746,19 +785,18 @@ class TileWindow {
 		return mask.getRaster().getSample(x * mask.getWidth() / SIZE, y * mask.getHeight() / SIZE, 0);
 	}
 
-	/** The raw tile with the mask tinted and, unless found is null, blood and glass too. */
+	/** The raw tile with the marks tinted and, unless found is null, glass too. */
 	static BufferedImage highlight(BufferedImage raw, BufferedImage found, BufferedImage mask) {
 		var out = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_RGB);
 		for (int y = 0; y < SIZE; y++) {
 			for (int x = 0; x < SIZE; x++) {
-				int bits = found == null ? 0 : maskAt(found, x, y);
 				int rgb = raw.getRGB(x, y);
-				if (maskAt(mask, x, y) != 0)
-					// A light tint keeps the tissue visible; the outline shows where the mask ends
-					rgb = isEdge(mask, x, y) ? MASK_COLOR : blend(rgb, blend(rgb, MASK_COLOR));
-				else if ((bits & SlideReview.RBC) != 0)
-					rgb = blend(rgb, RBC_COLOR);
-				else if ((bits & SlideReview.GLASS) != 0)
+				int mark = maskAt(mask, x, y);
+				int color = mark == Corrections.BLOOD ? RBC_COLOR : MASK_COLOR;
+				if (mark != 0)
+					// A light tint keeps the tissue visible; the outline shows where the mark ends
+					rgb = isEdge(mask, x, y, mark) ? color : blend(rgb, blend(rgb, color));
+				else if (found != null && (maskAt(found, x, y) & SlideReview.GLASS) != 0)
 					rgb = blend(rgb, GLASS_COLOR);
 				out.setRGB(x, y, rgb);
 			}
@@ -766,10 +804,10 @@ class TileWindow {
 		return out;
 	}
 
-	/** Whether a masked pixel is within 2 pixels of one that isn't masked. */
-	private static boolean isEdge(BufferedImage mask, int x, int y) {
-		return x > 1 && maskAt(mask, x - 2, y) == 0 || x < SIZE - 2 && maskAt(mask, x + 2, y) == 0
-				|| y > 1 && maskAt(mask, x, y - 2) == 0 || y < SIZE - 2 && maskAt(mask, x, y + 2) == 0;
+	/** Whether a pixel is within 2 pixels of one with another mark. */
+	private static boolean isEdge(BufferedImage mask, int x, int y, int mark) {
+		return x > 1 && maskAt(mask, x - 2, y) != mark || x < SIZE - 2 && maskAt(mask, x + 2, y) != mark
+				|| y > 1 && maskAt(mask, x, y - 2) != mark || y < SIZE - 2 && maskAt(mask, x, y + 2) != mark;
 	}
 
 	private static int blend(int a, int b) {
@@ -780,7 +818,7 @@ class TileWindow {
 		var out = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_RGB);
 		for (int y = 0; y < SIZE; y++) {
 			for (int x = 0; x < SIZE; x++)
-				out.setRGB(x, y, maskAt(mask, x, y) != 0 ? 0xFFFFFF : raw.getRGB(x, y));
+				out.setRGB(x, y, maskAt(mask, x, y) == Corrections.MASKED ? 0xFFFFFF : raw.getRGB(x, y));
 		}
 		return out;
 	}

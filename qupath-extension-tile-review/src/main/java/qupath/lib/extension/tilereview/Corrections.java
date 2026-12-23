@@ -23,9 +23,15 @@ import com.google.gson.GsonBuilder;
  * What the user says should have happened to the tiles of one slide. Kept apart from the review, so making the
  * review again never touches it. Read by STAMP's scripts/score_tile_rules.py.
  * <p>
- * The folder has corrections.json, and a [col]_[row].png per tile with a corrected mask (1 = should be masked).
+ * The folder has corrections.json, and a [col]_[row].png per tile with corrected marks ({@link #MASKED},
+ * {@link #BLOOD}, or 0 for the rest).
  */
 class Corrections {
+
+	/** Not tissue (ink, a fold, debris): should be masked. */
+	static final int MASKED = 1;
+	/** Red blood cells: kept, but left out of the stain normalisation. */
+	static final int BLOOD = 2;
 
 	/** What should happen to a tile, whatever the rules did. */
 	enum Verdict {
@@ -151,7 +157,7 @@ class Corrections {
 		return hasMask.computeIfAbsent(tile.key(), k -> Files.exists(maskFile(tile)));
 	}
 
-	/** The corrected mask: 1 = should be masked. Null if there is none. */
+	/** The corrected marks, or null if there are none. */
 	BufferedImage readMask(ReviewTile tile) throws IOException {
 		return Files.exists(maskFile(tile)) ? ImageIO.read(maskFile(tile).toFile()) : null;
 	}
