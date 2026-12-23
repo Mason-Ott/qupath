@@ -35,7 +35,8 @@ answered, and the arrow keys move without answering. Click a small picture to se
 `Space` to see the raw tile.
 
 Nothing else is a reason to drop a tile: ink, folds and debris should be marked as **not tissue** (`N`), which is
-masked, and **blood** (`R`) is kept but left out of the stain normalisation. To mark, draw on the large **Filtering** picture: yellow is masked, green is blood and blue is glass. The
+masked, and **blood** (`R`) is kept but left out of the stain normalisation. **Filtering** shows what is marked: yellow is masked, green is blood and blue is glass.
+You can draw on any of the large pictures; once you do, the marks are outlined there too. The
 wand (`W`) is chosen at first: like QuPath's own, it selects what looks alike around the mouse as you click or
 drag. There is also a pen (`P`) and an eraser (`E`). The right button always erases, scrolling changes the size, `Ctrl+Z` undoes,
 and `M` confirms marks that are already right. Everything is saved at once, in `corrections/` in the reviews folder.

@@ -82,7 +82,7 @@ class TileWindow {
 		WAND, PEN, ERASE
 	}
 
-	/** The pictures below the large one. FILTERING, with what the rules or the user marked, is the one to draw on. */
+	/** The pictures below the large one. FILTERING shows what the rules or the user marked. */
 	private enum Step {
 		RAW("Raw"), FILTERING("Filtering"), MASKED("After masking"), FINAL("Final"),
 		CHANGE("Colour change");
@@ -155,6 +155,10 @@ class TileWindow {
 	private boolean blind;
 	private Step shown = Step.FILTERING;
 	private boolean showRaw;
+	/** Whether the marks are outlined on a picture that doesn't show them itself: once the user changes them there. */
+	private boolean outlined;
+	private final HBox key = new HBox(16);
+	private final Node glassKey = keyEntry(GLASS_COLOR, "Glass (empty background)");
 	private boolean drawing;
 	private final ArrayDeque<BufferedImage> undo = new ArrayDeque<>();
 	private double lastX;
@@ -186,7 +190,9 @@ class TileWindow {
 		canvas.setMaxSize(VIEW, VIEW);
 		canvas.setClip(new Rectangle(VIEW, VIEW));
 		installDrawing();
-		var left = new VBox(8, canvas, previews);
+		key.getChildren().setAll(keyEntry(MASK_COLOR, "Not tissue (masked)"),
+				keyEntry(RBC_COLOR, "Blood (kept, colour not normalised)"), glassKey);
+		var left = new VBox(8, canvas, key, previews);
 		left.setPadding(new Insets(0, 10, 10, 10));
 
 		details.setWrapText(true);
@@ -206,7 +212,7 @@ class TileWindow {
 		var root = new BorderPane(scroll);
 		root.setTop(top);
 		root.setLeft(left);
-		var scene = new Scene(root, VIEW + SIDE + 60, VIEW + PREVIEW + 100);
+		var scene = new Scene(root, VIEW + SIDE + 60, VIEW + PREVIEW + 125);
 		scene.addEventFilter(KeyEvent.KEY_PRESSED, this::keyPressed);
 		scene.addEventFilter(KeyEvent.KEY_RELEASED, e -> {
 			if (e.getCode() == KeyCode.SPACE) {
@@ -227,6 +233,14 @@ class TileWindow {
 		button.setTooltip(new Tooltip(key));
 		button.setOnAction(e -> action.run());
 		return button;
+	}
+
+	private static Node keyEntry(int color, String text) {
+		var swatch = new Rectangle(12, 12, Color.rgb(color >> 16 & 0xFF, color >> 8 & 0xFF, color & 0xFF));
+		swatch.setStroke(Color.GRAY);
+		var entry = new HBox(5, swatch, new Label(text));
+		entry.setAlignment(Pos.CENTER_LEFT);
+		return entry;
 	}
 
 	private static Label heading(String text) {
@@ -273,8 +287,6 @@ class TileWindow {
 				o.setSelected(true);
 				return;
 			}
-			if (shown != Step.FILTERING)
-				show(Step.FILTERING);
 			updateSize();
 		});
 		for (var slider : List.of(brush, wand)) {
@@ -309,7 +321,7 @@ class TileWindow {
 		maskTools.getChildren().setAll(new Separator(), heading("Is everything marked that should be?"), tissue, new HBox(6, nonTissue, blood), row, size, help,
 				new HBox(6, button("Undo", "Ctrl+Z", this::undo),
 						button("Reset", "Back to what the rules marked", this::resetMask),
-						button("Marks are right  (M)", "Confirm the marks without changing them", this::saveMask)));
+						button("Marks are right  (M)", "Confirm the marks without changing them", this::confirm)));
 	}
 
 	private ToggleButton tool(String text, Tool tool) {
@@ -366,7 +378,7 @@ class TileWindow {
 				case E -> choose(Tool.ERASE);
 				case M -> {
 					if (maskTools.isVisible())
-						saveMask();
+						confirm();
 				}
 				default -> {
 					int digit = code.isDigitKey() && !code.getChar().isEmpty() ? code.getChar().charAt(0) - '1' : -1;
@@ -404,6 +416,8 @@ class TileWindow {
 		this.corrections = corrections;
 		this.blind = blind;
 		shown = Step.FILTERING;
+		outlined = false;
+		key.setVisible(false);
 		title.setText(blind ? "Random check" : "Column " + tile.col() + ", row " + tile.row());
 		describe();
 		if (!stage.isShowing())
@@ -489,6 +503,7 @@ class TileWindow {
 
 	private void show(Step step) {
 		shown = step;
+		outlined = false;
 		if (loaded != null)
 			refresh();
 	}
@@ -515,8 +530,15 @@ class TileWindow {
 	}
 
 	private void refreshLarge() {
-		if (loaded != null)
-			large.setImage(SwingFXUtils.toFXImage(showRaw ? loaded.raw : picture(shown), null));
+		if (loaded == null)
+			return;
+		var picture = showRaw ? loaded.raw : picture(shown);
+		boolean marks = !showRaw && loaded.mask != null && (outlined || shown == Step.FILTERING);
+		if (marks && shown != Step.FILTERING)
+			picture = outline(picture, loaded.mask);
+		large.setImage(SwingFXUtils.toFXImage(picture, null));
+		key.setVisible(marks);
+		glassKey.setVisible(shown == Step.FILTERING);
 	}
 
 	/** Draw every picture again from what is loaded. */
@@ -571,13 +593,14 @@ class TileWindow {
 	private void installDrawing() {
 		canvas.addEventHandler(MouseEvent.MOUSE_PRESSED, e -> {
 			var tool = selectedTool();
-			if (corrections == null || loaded == null || loaded.mask == null || showRaw || shown != Step.FILTERING)
+			if (corrections == null || loaded == null || loaded.mask == null || showRaw)
 				return;
 			undo.push(copy(loaded.mask));
 			if (undo.size() > 30)
 				undo.removeLast();
 			drawValue = tool == Tool.ERASE || e.getButton() == MouseButton.SECONDARY ? 0 : mark();
 			drawing = true;
+			outlined = true;
 			lastX = e.getX();
 			lastY = e.getY();
 			stroke(e);
@@ -608,7 +631,7 @@ class TileWindow {
 	}
 
 	private void moveCursor(MouseEvent e) {
-		boolean canDraw = maskTools.isVisible() && shown == Step.FILTERING && !showRaw;
+		boolean canDraw = maskTools.isVisible() && !showRaw;
 		cursor.setVisible(canDraw);
 		canvas.setCursor(!canDraw ? Cursor.DEFAULT : selectedTool() == Tool.WAND ? Cursor.CROSSHAIR : Cursor.NONE);
 		cursor.setCenterX(e.getX());
@@ -662,6 +685,7 @@ class TileWindow {
 		if (loaded == null || undo.isEmpty() || drawing)
 			return;
 		loaded.mask = undo.pop();
+		outlined = true;
 		saveMask();
 		refresh();
 	}
@@ -671,8 +695,18 @@ class TileWindow {
 			return;
 		undo.push(copy(loaded.mask));
 		loaded.mask = markedByRules(review, loaded.found);
+		outlined = true;
 		store(null);
 		refresh();
+	}
+
+	/** Keep the marks as they are, and show what was confirmed. */
+	private void confirm() {
+		if (loaded == null || loaded.mask == null)
+			return;
+		saveMask();
+		outlined = true;
+		refreshLarge();
 	}
 
 	private void saveMask() {
@@ -740,6 +774,19 @@ class TileWindow {
 				else if ((maskAt(found, x, y) & SlideReview.GLASS) != 0)
 					rgb = blend(rgb, GLASS_COLOR);
 				out.setRGB(x, y, rgb);
+			}
+		}
+		return out;
+	}
+
+	/** The picture with only the edges of the marks, so that everything else stays visible. */
+	static BufferedImage outline(BufferedImage picture, BufferedImage mask) {
+		var out = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_RGB);
+		for (int y = 0; y < SIZE; y++) {
+			for (int x = 0; x < SIZE; x++) {
+				int mark = maskAt(mask, x, y);
+				out.setRGB(x, y, mark == 0 || !isEdge(mask, x, y, mark) ? picture.getRGB(x, y)
+						: mark == Corrections.BLOOD ? RBC_COLOR : MASK_COLOR);
 			}
 		}
 		return out;
