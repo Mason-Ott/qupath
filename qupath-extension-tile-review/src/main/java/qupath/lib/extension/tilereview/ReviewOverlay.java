@@ -55,8 +55,6 @@ class ReviewOverlay extends AbstractOverlay {
 	/** Position of the curtain as a fraction of the viewer's width: processed tiles are on its right. Negative = off. */
 	double curtain = -1;
 	ReviewTile selected;
-	/** Hides everything that shows what the rules decided. */
-	boolean blind = false;
 	/** Marks the corrected tiles. May be null. */
 	Corrections corrections;
 
@@ -111,11 +109,11 @@ class ReviewOverlay extends AbstractOverlay {
 			int col1 = Math.min(review.columns - 1, Math.floorDiv(bounds.x + bounds.width, review.tilePx));
 			int row1 = Math.min(review.rows - 1, Math.floorDiv(bounds.y + bounds.height, review.tilePx));
 
-			if (!blind && showProcessed && !hideProcessed && processedOpacity > 0)
+			if (showProcessed && !hideProcessed && processedOpacity > 0)
 				paintProcessed(g, downsample, col0, row0, col1, row1);
-			if (!blind && showOutlines)
+			if (showOutlines)
 				paintOutlines(g, downsample, col0, row0, col1, row1);
-			if (!blind && corrections != null)
+			if (corrections != null)
 				paintCorrections(g, downsample, col0, row0, col1, row1);
 			if (selected != null) {
 				g.setStroke(new BasicStroke((float)(6 * downsample)));
@@ -210,21 +208,16 @@ class ReviewOverlay extends AbstractOverlay {
 		}
 	}
 
-	/** A corner mark on tiles with an answer: green = should be kept, red = dropped, grey = unsure. */
+	/** A green corner on the tiles the user checked. */
 	private void paintCorrections(Graphics2D g, double downsample, int col0, int row0, int col1, int row1) {
 		int s = review.tilePx;
 		int size = (int)Math.min(14 * downsample, s / 2.0);
 		for (int row = row0; row <= row1; row++) {
 			for (int col = col0; col <= col1; col++) {
 				var tile = review.tileAt((col + 0.5) * s, (row + 0.5) * s);
-				var answer = tile == null || !filter.shows(tile) ? null : corrections.get(tile);
-				if (answer == null)
+				if (tile == null || !filter.shows(tile) || !corrections.hasMask(tile))
 					continue;
-				g.setColor(switch (answer.verdict()) {
-					case KEEP -> new Color(0x00C060);
-					case DROP -> new Color(0xE00020);
-					case UNSURE -> Color.GRAY;
-				});
+				g.setColor(new Color(0x00C060));
 				int x = tile.x() + s;
 				g.fillPolygon(new int[] {x - size, x, x}, new int[] {tile.y(), tile.y(), tile.y() + size}, 3);
 			}
@@ -260,7 +253,7 @@ class ReviewOverlay extends AbstractOverlay {
 	@Override
 	public String getLocationString(ImageData<BufferedImage> imageData, double x, double y, int z, int t) {
 		var tile = review.tileAt(x, y);
-		return blind || tile == null || !filter.shows(tile) ? null : tile.status();
+		return tile == null || !filter.shows(tile) ? null : tile.status();
 	}
 
 }

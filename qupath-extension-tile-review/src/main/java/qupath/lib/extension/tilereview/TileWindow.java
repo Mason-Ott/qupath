@@ -4,10 +4,8 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
@@ -26,7 +24,6 @@ import javafx.scene.Cursor;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
-import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Separator;
@@ -56,7 +53,7 @@ import qupath.lib.images.servers.ImageServer;
 import qupath.lib.regions.RegionRequest;
 
 /**
- * Shows one tile large, to answer what should happen to it and to draw its mask, with every step of
+ * Shows one tile large, to correct what the rules marked on it, with every step of
  * preprocessing below it. It stays open: clicking another tile updates it.
  */
 class TileWindow {
@@ -67,16 +64,13 @@ class TileWindow {
 	/** Size of the large picture on screen. */
 	private static final double VIEW = 600;
 	private static final double PREVIEW = 112;
+	private static final double MAX_ZOOM = 16;
+	/** Pixels of the marks at least this large on screen get a grid. */
+	private static final double GRID_PX = 8;
 	private static final double SIDE = 330;
 	private static final int MASK_COLOR = 0xFFE000;
 	private static final int RBC_COLOR = 0x00E050;
 	private static final int GLASS_COLOR = 0x30A0FF;
-
-	/**
-	 * The only reasons to drop a tile, on the keys 1 and 2. Anything in it that isn't tissue (ink, folds, debris) is
-	 * masked instead, and blood is kept. Too little tissue is always judged after masking.
-	 */
-	private static final List<String> REASONS = List.of("too little tissue", "blurred");
 
 	private enum Tool {
 		WAND, PEN, ERASE
@@ -97,6 +91,8 @@ class TileWindow {
 	/** What the pictures of a tile are made from. All but raw are null if the tile has no image. */
 	private static class Loaded {
 		BufferedImage raw;
+		/** The raw tile with every pixel of the slide, for zooming in. */
+		BufferedImage full;
 		/** What preprocessing found: ink, blood and glass. */
 		BufferedImage found;
 		/** The marks ({@link Corrections#MASKED}, {@link Corrections#BLOOD}): the user's if there are any, otherwise the rules'. */
@@ -110,10 +106,13 @@ class TileWindow {
 		/** Go to the next (1) or previous (-1) tile. */
 		void step(int direction);
 
-		/** Set the answer for the tile shown, or remove it with null. */
-		void answer(Corrections.Answer answer, boolean goOn);
+		/** The marks of the tile shown were saved or removed. */
+		void saved();
 
-		/** Return to the tile answered last. */
+		/** The marks of the tile shown are right: go on. */
+		void done();
+
+		/** Return to the tile done last. */
 		void back();
 
 		/** The user closed the window. */
@@ -133,17 +132,16 @@ class TileWindow {
 	private final Circle cursor = new Circle();
 	private final Pane canvas = new Pane(large, cursor);
 	private final HBox previews = new HBox(8);
-	private final VBox answers = new VBox(8);
-	private final Map<Button, Corrections.Answer> answerButtons = new LinkedHashMap<>();
 	private final VBox maskTools = new VBox(8);
 	private final ToggleGroup tools = new ToggleGroup();
 	private final ToggleButton nonTissue = new ToggleButton("Not tissue  (N)");
 	private final ToggleButton blood = new ToggleButton("Blood  (R)");
 	private final Label tissue = new Label();
+	private final Label result = new Label();
+	private final Label zoomText = new Label();
 	private final Label help = new Label();
 	private final Slider brush = new Slider(2, 80, 16);
 	private final Slider wand = new Slider(20, 200, Wand.RADIUS);
-	private final CheckBox goOn = new CheckBox("Go to the next tile after an answer");
 
 	/** The latest tile asked for. Results for an earlier one are thrown away. */
 	private volatile ReviewTile current;
@@ -151,10 +149,13 @@ class TileWindow {
 	/** Null if corrections can't be kept. */
 	private Corrections corrections;
 	private Loaded loaded;
-	/** True while the rules' decision is hidden. */
-	private boolean blind;
 	private Step shown = Step.FILTERING;
 	private boolean showRaw;
+	/** How much the large picture is enlarged, and its top left corner as a fraction of the tile. */
+	private double zoom = 1;
+	private double viewX;
+	private double viewY;
+	private boolean panning;
 	/** Whether the marks are outlined on a picture that doesn't show them itself: once the user changes them there. */
 	private boolean outlined;
 	private final HBox key = new HBox(16);
@@ -176,7 +177,9 @@ class TileWindow {
 		HBox.setHgrow(gap, Priority.ALWAYS);
 		last.setStyle("-fx-text-fill: derive(-fx-text-base-color, 30%);");
 		var top = new HBox(10, button("\u25C0 Previous", "Left arrow", () -> owner.step(-1)),
-				button("Next \u25B6", "Right arrow", () -> owner.step(1)), title, gap, last);
+				button("Next \u25B6", "Right arrow", () -> owner.step(1)), title, gap, last,
+				button("\u2212", "Zoom out (scroll down, or -)", () -> zoomBy(1 / 1.5)), zoomText,
+				button("+", "Zoom in (scroll up, or +)", () -> zoomBy(1.5)), button("Fit", "Whole tile (0)", this::fit));
 		top.setAlignment(Pos.CENTER_LEFT);
 		top.setPadding(new Insets(10));
 
@@ -196,11 +199,11 @@ class TileWindow {
 		left.setPadding(new Insets(0, 10, 10, 10));
 
 		details.setWrapText(true);
-		buildAnswers();
 		buildMaskTools();
-		for (var node : List.of(answers, maskTools))
+		for (var node : List.of(result, maskTools))
 			node.managedProperty().bind(node.visibleProperty());
-		var side = new VBox(12, decision, answers, maskTools, new Separator(), details);
+		result.setWrapText(true);
+		var side = new VBox(12, decision, result, maskTools, new Separator(), details);
 		side.setPadding(new Insets(0, 14, 10, 4));
 		var scroll = new ScrollPane(side);
 		scroll.setFitToWidth(true);
@@ -249,35 +252,6 @@ class TileWindow {
 		return label;
 	}
 
-	private void buildAnswers() {
-		var keep = answerButton("Keep  (K)", new Corrections.Answer(Corrections.Verdict.KEEP, null));
-		keep.setPrefHeight(44);
-		var buttons = new VBox(6, keep);
-		for (int i = 0; i < REASONS.size(); i++) {
-			var button = answerButton("Drop: " + REASONS.get(i) + "  (" + (i + 1) + ")",
-					new Corrections.Answer(Corrections.Verdict.DROP, REASONS.get(i)));
-			button.setPrefHeight(32);
-			buttons.getChildren().add(button);
-		}
-		buttons.getChildren().add(answerButton("Unsure  (U)", new Corrections.Answer(Corrections.Verdict.UNSURE, null)));
-		goOn.setSelected(true);
-		goOn.setFocusTraversable(false);
-		answers.getChildren().setAll(heading("What should happen to this tile?"), buttons, goOn);
-	}
-
-	private Button answerButton(String text, Corrections.Answer answer) {
-		var button = button(text, "Click again to remove the answer", () -> {});
-		button.setOnAction(e -> give(answer.equals(corrections.get(current)) ? null : answer));
-		button.setMaxWidth(Double.MAX_VALUE);
-		answerButtons.put(button, answer);
-		return button;
-	}
-
-	private void give(Corrections.Answer answer) {
-		if (corrections != null && current != null && !drawing)
-			owner.answer(answer, goOn.isSelected());
-	}
-
 	private void buildMaskTools() {
 		var row = new HBox(6, tool("Wand  (W)", Tool.WAND), tool("Pen  (P)", Tool.PEN),
 				tool("Erase  (E)", Tool.ERASE));
@@ -318,10 +292,13 @@ class TileWindow {
 		var size = new HBox(8, new Label("Size"), brush, wand);
 		size.setAlignment(Pos.CENTER_LEFT);
 		help.setWrapText(true);
-		maskTools.getChildren().setAll(new Separator(), heading("Is everything marked that should be?"), tissue, new HBox(6, nonTissue, blood), row, size, help,
+		var done = button("Done, next tile  (Enter)", "The marks are right, whether you changed them or not", this::done);
+		done.setMaxWidth(Double.MAX_VALUE);
+		done.setPrefHeight(44);
+		done.setStyle("-fx-font-size: 1.2em; -fx-font-weight: bold; -fx-text-fill: #00875f;");
+		maskTools.getChildren().setAll(done, new Separator(), heading("Is everything marked that should be?"), tissue, new HBox(6, nonTissue, blood), row, size, help,
 				new HBox(6, button("Undo", "Ctrl+Z", this::undo),
-						button("Reset", "Back to what the rules marked", this::resetMask),
-						button("Marks are right  (M)", "Confirm the marks without changing them", this::confirm)));
+						button("Reset", "Back to what the rules marked", this::resetMask)));
 	}
 
 	private ToggleButton tool(String text, Tool tool) {
@@ -346,7 +323,8 @@ class TileWindow {
 	private void updateSize() {
 		boolean isWand = selectedTool() == Tool.WAND;
 		help.setText((isWand ? "Click or drag: it selects what looks alike, inside the circle."
-				: "Drag to draw.") + " Right button erases. Scroll to change the size.");
+				: "Drag to draw.") + " Right button erases. Ctrl+scroll changes the size.\n"
+				+ "Scroll to zoom. Drag with the middle button, or Ctrl, to move.");
 		wand.setVisible(isWand);
 		brush.setVisible(!isWand);
 		cursor.radiusProperty().bind((isWand ? wand : brush).valueProperty());
@@ -369,22 +347,17 @@ class TileWindow {
 					owner.closed();
 				}
 				case SPACE -> setShowRaw(true);
-				case K -> give(new Corrections.Answer(Corrections.Verdict.KEEP, null));
-				case U -> give(new Corrections.Answer(Corrections.Verdict.UNSURE, null));
 				case N -> nonTissue.setSelected(true);
 				case R -> blood.setSelected(true);
 				case W -> choose(Tool.WAND);
 				case P -> choose(Tool.PEN);
 				case E -> choose(Tool.ERASE);
-				case M -> {
-					if (maskTools.isVisible())
-						confirm();
-				}
+				case ENTER, M -> done();
+				case PLUS, ADD, EQUALS -> zoomBy(1.5);
+				case MINUS, SUBTRACT -> zoomBy(1 / 1.5);
+				case DIGIT0, NUMPAD0 -> fit();
 				default -> {
-					int digit = code.isDigitKey() && !code.getChar().isEmpty() ? code.getChar().charAt(0) - '1' : -1;
-					if (digit < 0 || digit >= REASONS.size())
-						return;
-					give(new Corrections.Answer(Corrections.Verdict.DROP, REASONS.get(digit)));
+					return;
 				}
 			}
 		}
@@ -396,17 +369,15 @@ class TileWindow {
 		stage.hide();
 	}
 
-	/** Say which tile was answered last, so a slip is noticed. */
+	/** Say which tile was done last. */
 	void setLast(String text) {
 		last.setText(text);
 	}
 
 	/**
 	 * @param corrections where to keep the user's corrections, or null if they can't be kept
-	 * @param blind show only the raw tile, not what the rules decided
 	 */
-	void show(SlideReview review, ImageServer<BufferedImage> server, ReviewTile tile, Corrections corrections,
-			boolean blind) {
+	void show(SlideReview review, ImageServer<BufferedImage> server, ReviewTile tile, Corrections corrections) {
 		current = tile;
 		loaded = null;
 		drawing = false;
@@ -414,11 +385,16 @@ class TileWindow {
 		undo.clear();
 		this.review = review;
 		this.corrections = corrections;
-		this.blind = blind;
 		shown = Step.FILTERING;
 		outlined = false;
 		key.setVisible(false);
-		title.setText(blind ? "Random check" : "Column " + tile.col() + ", row " + tile.row());
+		result.setVisible(false);
+		zoom = 1;
+		viewX = 0;
+		viewY = 0;
+		panning = false;
+		zoomText.setText("1\u00D7");
+		title.setText("Column " + tile.col() + ", row " + tile.row());
 		describe();
 		if (!stage.isShowing())
 			stage.show();
@@ -428,8 +404,9 @@ class TileWindow {
 			var result = new Loaded();
 			String error = null;
 			try {
-				result.raw = readRaw(review, server, tile);
-				if (tile.hasImage() && !blind) {
+				result.raw = readRaw(review, server, tile, SIZE);
+				result.full = readRaw(review, server, tile, Math.clamp(review.tilePx, SIZE, 1024));
+				if (tile.hasImage()) {
 					result.finalTile = review.readFinal(tile);
 					result.found = review.readMask(tile);
 					result.mask = corrections == null ? null : corrections.readMask(tile);
@@ -461,44 +438,60 @@ class TileWindow {
 		});
 	}
 
-	/** Update the texts and buttons, e.g. after a new answer. */
-	void describe() {
+	/** Update the texts, e.g. after the marks were saved. */
+	private void describe() {
 		if (current == null)
 			return;
-		if (blind) {
-			decision.setText("The rules' decision is hidden until you answer.");
-			// Every property is set, or the colour of the last tile's result would stay
-			decision.setStyle("-fx-font-style: italic; -fx-font-size: 1em; -fx-padding: 4 0 4 0; "
-					+ "-fx-text-fill: -fx-text-base-color; -fx-background-color: transparent;");
-		} else {
-			var color = StatusColors.get(current.status());
-			decision.setText("Rules: " + current.status());
-			decision.setStyle(String.format(Locale.ROOT, "-fx-font-weight: bold; -fx-font-size: 1.15em; "
-					+ "-fx-padding: 4 10 4 10; -fx-background-radius: 4; -fx-text-fill: white; "
-					+ "-fx-background-color: rgb(%d,%d,%d);", color.getRed(), color.getGreen(), color.getBlue()));
-		}
-		answers.setVisible(corrections != null);
-		var given = corrections == null ? null : corrections.get(current);
-		answerButtons.forEach((button, answer) -> {
-			boolean on = answer.equals(given);
-			var color = switch (answer.verdict()) {
-				case KEEP -> "#00875f";
-				case DROP -> "#c02030";
-				case UNSURE -> "#606060";
-			};
-			boolean main = answer.verdict() != Corrections.Verdict.UNSURE;
-			var size = answer.verdict() == Corrections.Verdict.KEEP ? "-fx-font-size: 1.2em; -fx-font-weight: bold;" : "";
-			button.setStyle(size + (on ? "-fx-base: " + color + "; -fx-text-fill: white;"
-					: main ? "-fx-text-fill: " + color + ";" : ""));
-		});
-		if (blind) {
-			details.setText("");
-			return;
-		}
+		decision.setText("Rules: " + current.status());
+		decision.setStyle(badge(current.status()));
 		var text = describe(review, current);
 		if (corrections != null && corrections.hasMask(current))
-			text = "\u2713 You corrected or confirmed these marks.\n" + text;
+			text = "\u2713 You checked this tile.\n" + text;
 		details.setText(text);
+	}
+
+	private static String badge(String status) {
+		var color = StatusColors.get(status);
+		return String.format(Locale.ROOT, "-fx-font-weight: bold; -fx-font-size: 1.15em; "
+				+ "-fx-padding: 4 10 4 10; -fx-background-radius: 4; -fx-text-fill: white; "
+				+ "-fx-background-color: rgb(%d,%d,%d);", color.getRed(), color.getGreen(), color.getBlue());
+	}
+
+	/**
+	 * What should happen to a tile, from how much tissue the marks leave. Any other reason than too little
+	 * tissue, such as blur, is up to the rules.
+	 *
+	 * @param min the least share of tissue to keep a tile, or null if the config has no such rule
+	 */
+	static String expected(String status, double tissue, Double min) {
+		if (min == null || !Corrections.isAboutTissue(status))
+			return status;
+		return tissue >= min ? Corrections.KEPT : Corrections.TOO_LITTLE;
+	}
+
+	private static Double minTissue(SlideReview review) {
+		var value = review.filters.get("min_tissue_after_masking");
+		return value == null || value.isJsonNull() ? null : value.getAsDouble();
+	}
+
+	private void describeResult() {
+		result.setVisible(loaded.mask != null);
+		if (loaded.mask == null)
+			return;
+		double after = tissueShare(loaded.found, loaded.mask);
+		var min = minTissue(review);
+		tissue.setText("Tissue: " + percent(tissueShare(loaded.found, null)) + " before masking, " + percent(after) + " after"
+				+ (min == null ? "" : " (at least " + percent(min) + " to keep the tile)"));
+		var status = expected(current.status(), after, min);
+		if (status.equals(current.status())) {
+			result.setText(Corrections.isAboutTissue(status) ? "The marks give the same result."
+					: "The marks don't change this result.");
+			result.setStyle("-fx-font-weight: normal; -fx-font-size: 1em; -fx-padding: 0; -fx-text-fill: -fx-text-base-color; "
+					+ "-fx-background-color: transparent;");
+		} else {
+			result.setText("With your marks: " + status);
+			result.setStyle(badge(status));
+		}
 	}
 
 	private void show(Step step) {
@@ -532,20 +525,103 @@ class TileWindow {
 	private void refreshLarge() {
 		if (loaded == null)
 			return;
-		var picture = showRaw ? loaded.raw : picture(shown);
 		boolean marks = !showRaw && loaded.mask != null && (outlined || shown == Step.FILTERING);
-		if (marks && shown != Step.FILTERING)
-			picture = outline(picture, loaded.mask);
-		large.setImage(SwingFXUtils.toFXImage(picture, null));
+		large.setImage(SwingFXUtils.toFXImage(paintLarge(marks), null));
 		key.setVisible(marks);
 		glassKey.setVisible(shown == Step.FILTERING);
 	}
 
+	/** The part of the shown picture that is in view, at the size of the screen, so outlines stay thin. */
+	private BufferedImage paintLarge(boolean marks) {
+		int size = (int)VIEW;
+		var step = showRaw || loaded.mask == null ? Step.RAW : shown;
+		var base = switch (step) {
+			case RAW, FILTERING, MASKED -> loaded.full;
+			case FINAL -> loaded.finalTile;
+			case CHANGE -> picture(step);
+		};
+		var out = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
+		var g = out.createGraphics();
+		double scale = VIEW * zoom / base.getWidth();
+		// Far in, every pixel of the picture should be seen as it is
+		g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, scale >= 3
+				? java.awt.RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR
+				: java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+		g.translate(-viewX * VIEW * zoom, -viewY * VIEW * zoom);
+		g.scale(scale, scale);
+		g.drawImage(base, 0, 0, null);
+		g.dispose();
+		if (loaded.mask == null || step == Step.RAW && !marks)
+			return out;
+
+		int w = loaded.mask.getWidth();
+		int h = loaded.mask.getHeight();
+		int[] mask = loaded.mask.getRaster().getSamples(0, 0, w, h, 0, (int[])null);
+		int[] found = loaded.found.getRaster().getSamples(0, 0, w, h, 0, (int[])null);
+		var cols = new int[size];
+		var rows = new int[size];
+		for (int i = 0; i < size; i++) {
+			cols[i] = Math.clamp((int)((viewX + (i + 0.5) / (VIEW * zoom)) * w), 0, w - 1);
+			rows[i] = Math.clamp((int)((viewY + (i + 0.5) / (VIEW * zoom)) * h), 0, h - 1);
+		}
+		boolean grid = marks && VIEW * zoom / w >= GRID_PX;
+		for (int y = 0; y < size; y++) {
+			int row = rows[y] * w;
+			int up = rows[Math.max(0, y - 2)] * w;
+			int down = rows[Math.min(size - 1, y + 2)] * w;
+			for (int x = 0; x < size; x++) {
+				int at = row + cols[x];
+				int mark = mask[at];
+				int rgb = out.getRGB(x, y);
+				if (step == Step.MASKED && mark == Corrections.MASKED)
+					rgb = 0xFFFFFF;
+				if (marks) {
+					int color = mark == Corrections.BLOOD ? RBC_COLOR : MASK_COLOR;
+					if (grid && (x > 0 && cols[x] != cols[x - 1] || y > 0 && rows[y] != rows[y - 1]))
+						rgb = blend(rgb, blend(rgb, 0x808080));
+					if (mark != 0 && (mask[row + cols[Math.max(0, x - 2)]] != mark
+							|| mask[row + cols[Math.min(size - 1, x + 2)]] != mark
+							|| mask[up + cols[x]] != mark || mask[down + cols[x]] != mark))
+						rgb = color;
+					else if (step == Step.FILTERING && mark != 0)
+						rgb = blend(rgb, blend(rgb, color));
+					else if (step == Step.FILTERING && (found[at] & SlideReview.GLASS) != 0)
+						rgb = blend(rgb, GLASS_COLOR);
+				}
+				out.setRGB(x, y, rgb);
+			}
+		}
+		return out;
+	}
+
+	private void zoomBy(double factor) {
+		zoomBy(factor, VIEW / 2, VIEW / 2);
+	}
+
+	/** Zoom, keeping what is at a position on the screen where it is. */
+	private void zoomBy(double factor, double x, double y) {
+		if (loaded == null || drawing)
+			return;
+		double atX = viewX + x / (VIEW * zoom);
+		double atY = viewY + y / (VIEW * zoom);
+		zoom = Math.clamp(zoom * factor, 1, MAX_ZOOM);
+		view(atX - x / (VIEW * zoom), atY - y / (VIEW * zoom));
+	}
+
+	private void fit() {
+		zoomBy(0);
+	}
+
+	private void view(double x, double y) {
+		viewX = Math.clamp(x, 0, 1 - 1 / zoom);
+		viewY = Math.clamp(y, 0, 1 - 1 / zoom);
+		zoomText.setText(String.format(Locale.ROOT, zoom < 9.95 && zoom > 1 ? "%.1f\u00D7" : "%.0f\u00D7", zoom));
+		refreshLarge();
+	}
+
 	/** Draw every picture again from what is loaded. */
 	private void refresh() {
-		if (loaded.mask != null)
-			tissue.setText("Tissue: " + percent(tissueShare(loaded.found, null)) + " before masking, "
-					+ percent(tissueShare(loaded.found, loaded.mask)) + " after");
+		describeResult();
 		refreshLarge();
 		var views = new ArrayList<Node>();
 		if (loaded.mask != null) {
@@ -593,7 +669,10 @@ class TileWindow {
 	private void installDrawing() {
 		canvas.addEventHandler(MouseEvent.MOUSE_PRESSED, e -> {
 			var tool = selectedTool();
-			if (corrections == null || loaded == null || loaded.mask == null || showRaw)
+			lastX = e.getX();
+			lastY = e.getY();
+			panning = !drawing && (e.getButton() == MouseButton.MIDDLE || e.isShortcutDown());
+			if (panning || drawing || corrections == null || loaded == null || loaded.mask == null || showRaw)
 				return;
 			undo.push(copy(loaded.mask));
 			if (undo.size() > 30)
@@ -601,16 +680,20 @@ class TileWindow {
 			drawValue = tool == Tool.ERASE || e.getButton() == MouseButton.SECONDARY ? 0 : mark();
 			drawing = true;
 			outlined = true;
-			lastX = e.getX();
-			lastY = e.getY();
 			stroke(e);
 		});
 		canvas.addEventHandler(MouseEvent.MOUSE_DRAGGED, e -> {
 			moveCursor(e);
-			if (drawing)
+			if (drawing) {
 				stroke(e);
+			} else if (panning && loaded != null) {
+				view(viewX - (e.getX() - lastX) / (VIEW * zoom), viewY - (e.getY() - lastY) / (VIEW * zoom));
+				lastX = e.getX();
+				lastY = e.getY();
+			}
 		});
 		canvas.addEventHandler(MouseEvent.MOUSE_RELEASED, e -> {
+			panning = false;
 			if (!drawing)
 				return;
 			drawing = false;
@@ -620,8 +703,14 @@ class TileWindow {
 		canvas.addEventHandler(MouseEvent.MOUSE_MOVED, this::moveCursor);
 		canvas.addEventHandler(MouseEvent.MOUSE_EXITED, e -> cursor.setVisible(false));
 		canvas.addEventHandler(ScrollEvent.SCROLL, e -> {
-			var slider = selectedTool() == Tool.WAND ? wand : brush;
-			slider.setValue(slider.getValue() * (e.getDeltaY() > 0 ? 1.15 : 1 / 1.15));
+			double delta = e.getDeltaY();
+			if (e.isShortcutDown() && delta != 0) {
+				var slider = selectedTool() == Tool.WAND ? wand : brush;
+				slider.setValue(slider.getValue() * (delta > 0 ? 1.15 : 1 / 1.15));
+			} else if (delta != 0) {
+				// One step of a mouse wheel is 40
+				zoomBy(Math.exp(delta / 120), e.getX(), e.getY());
+			}
 			e.consume();
 		});
 	}
@@ -640,20 +729,22 @@ class TileWindow {
 
 	/** Draw from the last position to this one. */
 	private void stroke(MouseEvent e) {
+		double left = viewX * VIEW * zoom;
+		double top = viewY * VIEW * zoom;
 		if (selectedTool() == Tool.WAND) {
 			if (wandImage == null)
 				wandImage = new Wand(loaded.raw);
-			double scale = SIZE / VIEW;
+			double scale = SIZE / (VIEW * zoom);
 			// Often enough that a fast drag leaves no gaps
 			int steps = 1 + (int)(Math.hypot(e.getX() - lastX, e.getY() - lastY) / 10);
 			for (int i = 1; i <= steps; i++) {
 				double x = lastX + (e.getX() - lastX) * i / steps;
 				double y = lastY + (e.getY() - lastY) * i / steps;
-				wandImage.select(x * scale, y * scale, wand.getValue() * scale, loaded.mask, drawValue);
+				wandImage.select((left + x) * scale, (top + y) * scale, wand.getValue() * scale, loaded.mask, drawValue);
 			}
 		} else {
-			double scale = loaded.mask.getWidth() / VIEW;
-			paintLine(loaded.mask, lastX * scale, lastY * scale, e.getX() * scale, e.getY() * scale,
+			double scale = loaded.mask.getWidth() / (VIEW * zoom);
+			paintLine(loaded.mask, (left + lastX) * scale, (top + lastY) * scale, (left + e.getX()) * scale, (top + e.getY()) * scale,
 					brush.getValue() * scale, drawValue);
 		}
 		lastX = e.getX();
@@ -661,7 +752,7 @@ class TileWindow {
 		refreshLarge();
 	}
 
-	/** Set every pixel within a radius of the line to a value. */
+	/** Set every pixel on the line or within a radius of it to a value. */
 	static void paintLine(BufferedImage mask, double x0, double y0, double x1, double y1, double radius, int value) {
 		double dx = x1 - x0;
 		double dy = y1 - y0;
@@ -678,6 +769,14 @@ class TileWindow {
 				if (Math.hypot(px - t * dx, py - t * dy) <= radius)
 					mask.getRaster().setSample(x, y, 0, value);
 			}
+		}
+		// A thin line can pass between the centres of pixels
+		int steps = 1 + (int)(2 * Math.sqrt(length));
+		for (int i = 0; i <= steps; i++) {
+			int x = (int)Math.floor(x0 + dx * i / steps);
+			int y = (int)Math.floor(y0 + dy * i / steps);
+			if (x >= 0 && y >= 0 && x < mask.getWidth() && y < mask.getHeight())
+				mask.getRaster().setSample(x, y, 0, value);
 		}
 	}
 
@@ -700,28 +799,31 @@ class TileWindow {
 		refresh();
 	}
 
-	/** Keep the marks as they are, and show what was confirmed. */
-	private void confirm() {
-		if (loaded == null || loaded.mask == null)
+	/** Save the marks as they are, changed or not, and go on. Without marks (an empty tile), just go on. */
+	private void done() {
+		if (current == null || drawing || loaded == null)
 			return;
-		saveMask();
-		outlined = true;
-		refreshLarge();
+		if (!maskTools.isVisible())
+			owner.step(1);
+		else if (saveMask())
+			owner.done();
 	}
 
-	private void saveMask() {
-		if (loaded != null && loaded.mask != null)
-			store(loaded.mask);
+	private boolean saveMask() {
+		return loaded != null && loaded.mask != null && store(loaded.mask);
 	}
 
-	private void store(BufferedImage mask) {
+	private boolean store(BufferedImage mask) {
 		try {
 			corrections.setMask(current, mask);
-			describe();
 		} catch (IOException e) {
 			logger.error("Could not save the mask", e);
 			details.setText("THE MASK WAS NOT SAVED: " + e.getMessage());
+			return false;
 		}
+		describe();
+		owner.saved();
+		return true;
 	}
 
 	private static BufferedImage copy(BufferedImage mask) {
@@ -730,17 +832,17 @@ class TileWindow {
 		return out;
 	}
 
-	private static BufferedImage readRaw(SlideReview review, ImageServer<BufferedImage> server, ReviewTile tile)
+	private static BufferedImage readRaw(SlideReview review, ImageServer<BufferedImage> server, ReviewTile tile, int size)
 			throws IOException {
 		int w = Math.min(review.tilePx, server.getWidth() - tile.x());
 		int h = Math.min(review.tilePx, server.getHeight() - tile.y());
-		double downsample = Math.max(1, review.tilePx / (double)SIZE);
+		double downsample = Math.max(1, review.tilePx / (double)size);
 		var region = server.readRegion(RegionRequest.createInstance(server.getPath(), downsample, tile.x(), tile.y(), w, h));
-		var out = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_RGB);
+		var out = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
 		var g = out.createGraphics();
 		g.setColor(java.awt.Color.WHITE);
-		g.fillRect(0, 0, SIZE, SIZE);
-		double scale = SIZE / (double)review.tilePx;
+		g.fillRect(0, 0, size, size);
+		double scale = size / (double)review.tilePx;
 		g.drawImage(region, 0, 0, (int)Math.round(w * scale), (int)Math.round(h * scale), null);
 		g.dispose();
 		return out;
@@ -774,19 +876,6 @@ class TileWindow {
 				else if ((maskAt(found, x, y) & SlideReview.GLASS) != 0)
 					rgb = blend(rgb, GLASS_COLOR);
 				out.setRGB(x, y, rgb);
-			}
-		}
-		return out;
-	}
-
-	/** The picture with only the edges of the marks, so that everything else stays visible. */
-	static BufferedImage outline(BufferedImage picture, BufferedImage mask) {
-		var out = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_RGB);
-		for (int y = 0; y < SIZE; y++) {
-			for (int x = 0; x < SIZE; x++) {
-				int mark = maskAt(mask, x, y);
-				out.setRGB(x, y, mark == 0 || !isEdge(mask, x, y, mark) ? picture.getRGB(x, y)
-						: mark == Corrections.BLOOD ? RBC_COLOR : MASK_COLOR);
 			}
 		}
 		return out;

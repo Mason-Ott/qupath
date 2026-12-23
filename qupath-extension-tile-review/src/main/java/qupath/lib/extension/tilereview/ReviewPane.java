@@ -96,7 +96,7 @@ class ReviewPane {
 	private final Label checked = wrapped("");
 	/** Null if the corrections of this slide can't be used; then they are not written either. */
 	private Corrections corrections;
-	private ReviewTile lastAnswered;
+	private ReviewTile lastDone;
 	/** The tiles of the random check while it is going on, otherwise empty. */
 	private List<ReviewTile> checking = List.of();
 
@@ -124,14 +124,21 @@ class ReviewPane {
 			}
 
 			@Override
-			public void answer(Corrections.Answer answer, boolean goOn) {
-				ReviewPane.this.answer(answer, goOn);
+			public void saved() {
+				describeCorrections();
+				if (overlay != null)
+					overlay.repaint();
+			}
+
+			@Override
+			public void done() {
+				ReviewPane.this.done();
 			}
 
 			@Override
 			public void back() {
-				if (overlay != null && lastAnswered != null)
-					goTo(lastAnswered);
+				if (overlay != null && lastDone != null)
+					goTo(lastDone);
 			}
 
 			@Override
@@ -558,7 +565,7 @@ class ReviewPane {
 		window.hide();
 		stopChecking();
 		corrections = null;
-		lastAnswered = null;
+		lastDone = null;
 		window.setLast("");
 		if (overlay == null)
 			return;
@@ -675,40 +682,19 @@ class ReviewPane {
 
 	private void open(ReviewTile tile) {
 		select(tile);
-		window.show(overlay.review, viewer.getServer(), tile, corrections, isBlind(tile));
+		window.show(overlay.review, viewer.getServer(), tile, corrections);
 	}
 
-	/** In the random check, the rules' decision shows once the tile has an answer. */
-	private boolean isBlind(ReviewTile tile) {
-		return !checking.isEmpty() && corrections.get(tile) == null;
-	}
-
-	private void answer(Corrections.Answer answer, boolean goOn) {
-		if (overlay == null || corrections == null || overlay.selected == null)
+	/** The user is done with the marks of the selected tile: open the next one. */
+	private void done() {
+		if (overlay == null || overlay.selected == null)
 			return;
-		var tile = overlay.selected;
-		boolean first = isBlind(tile);
-		try {
-			corrections.set(tile, answer);
-		} catch (IOException e) {
-			logger.error("Could not save the correction", e);
-			Dialogs.showErrorMessage("Tile review", "The correction was not saved: " + e.getMessage());
-			return;
-		}
-		lastAnswered = tile;
-		window.setLast(answer == null ? "" : "Last: " + answer.verdict().id()
-				+ (answer.reason() == null ? "" : ", " + answer.reason()) + "  (Backspace to go back)");
-		describeCorrections();
-		if (first && answer != null && goOn)
-			nextUnanswered();
-		else if (!checking.isEmpty())
-			open(tile);
-		else if (answer != null && goOn && hasNext())
+		lastDone = overlay.selected;
+		window.setLast("Last: column " + lastDone.col() + ", row " + lastDone.row() + "  (Backspace to go back)");
+		if (!checking.isEmpty())
+			nextUnchecked();
+		else if (hasNext())
 			step(1);
-		else
-			window.describe();
-		if (overlay != null)
-			overlay.repaint();
 	}
 
 	private boolean hasNext() {
@@ -737,10 +723,13 @@ class ReviewPane {
 			Dialogs.showErrorMessage("Tile review", "The random check could not be saved: " + e.getMessage());
 			return;
 		}
+		if (checking.isEmpty()) {
+			Dialogs.showInfoNotification("Tile review", "No tile of this slide depends on how much tissue it has.");
+			return;
+		}
 		check.setText("Stop checking");
-		overlay.blind = true;
 		describeCorrections();
-		nextUnanswered();
+		nextUnchecked();
 	}
 
 	private void stopChecking() {
@@ -748,15 +737,11 @@ class ReviewPane {
 			return;
 		checking = List.of();
 		check.setText("Check random tiles");
-		if (overlay != null) {
-			overlay.blind = false;
-			overlay.repaint();
-		}
 		describeCorrections();
 	}
 
-	private void nextUnanswered() {
-		var tile = checking.stream().filter(t -> corrections.get(t) == null).findFirst().orElse(null);
+	private void nextUnchecked() {
+		var tile = checking.stream().filter(t -> !corrections.hasMask(t)).findFirst().orElse(null);
 		if (tile == null) {
 			window.hide();
 			stopChecking();
@@ -772,10 +757,10 @@ class ReviewPane {
 			checked.setText("");
 			return;
 		}
-		var text = String.format("%,d tiles answered on this slide.", corrections.count());
+		var text = String.format("%,d tiles checked on this slide.", corrections.count());
 		if (!checking.isEmpty()) {
-			long done = checking.stream().filter(t -> corrections.get(t) != null).count();
-			text = String.format("Random check: %d of %d done. The results are hidden until you answer.",
+			long done = checking.stream().filter(corrections::hasMask).count();
+			text = String.format("Random check: %d of %d done. Correct the marks, then press Enter.",
 					done, checking.size());
 		}
 		checked.setText(text);

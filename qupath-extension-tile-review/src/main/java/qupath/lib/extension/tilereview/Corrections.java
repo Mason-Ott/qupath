@@ -5,22 +5,20 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 
 import javax.imageio.ImageIO;
 
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
 
 /**
- * What the user says should have happened to the tiles of one slide. Kept apart from the review, so making the
+ * What the user says should be marked on the tiles of one slide. Kept apart from the review, so making the
  * review again never touches it. Read by STAMP's scripts/score_tile_rules.py.
  * <p>
  * The folder has corrections.json, and a [col]_[row].png per tile with corrected marks ({@link #MASKED},
@@ -33,30 +31,15 @@ class Corrections {
 	/** Red blood cells: kept, but left out of the stain normalisation. */
 	static final int BLOOD = 2;
 
-	/** What should happen to a tile, whatever the rules did. */
-	enum Verdict {
-		KEEP, DROP, UNSURE;
-
-		String id() {
-			return name().toLowerCase();
-		}
-	}
-
-	record Answer(Verdict verdict, String reason) {}
+	/** The results that depend on how much tissue the marks leave. */
+	static final String KEPT = "kept";
+	static final String TOO_LITTLE = "too little tissue";
 
 	private static final int FORMAT = 1;
-	private static final int SAMPLE_PER_RESULT = 5;
+	private static final int SAMPLE_DROPPED = 5;
 	private static final int SAMPLE_KEPT = 10;
 
 	// Field names are those of the JSON file
-	private static class Tile {
-		int col;
-		int row;
-		String verdict;
-		String reason;
-		String time;
-	}
-
 	private static class Sampled {
 		int col;
 		int row;
@@ -72,14 +55,15 @@ class Corrections {
 		int height;
 		int tile_px;
 		List<Sampled> sample = new ArrayList<>();
-		List<Tile> tiles = new ArrayList<>();
+		/** Keep/drop answers from when they were asked for. No longer used, but not thrown away. */
+		JsonArray tiles = new JsonArray();
 	}
 
 	private final Path folder;
 	private final SlideReview review;
 	private final Content content;
-	private final Map<String, Tile> answers = new LinkedHashMap<>();
-	private final Map<String, Boolean> hasMask = new HashMap<>();
+	/** The tiles with a saved mask: those the user checked. */
+	private final Set<String> checked = new HashSet<>();
 
 	/**
 	 * Read the corrections of a slide, or start without any.
@@ -90,6 +74,14 @@ class Corrections {
 	Corrections(Path folder, SlideReview review) throws IOException {
 		this.folder = folder;
 		this.review = review;
+		if (Files.isDirectory(folder)) {
+			try (var files = Files.newDirectoryStream(folder, "*_*.png")) {
+				for (var file : files) {
+					var name = file.getFileName().toString();
+					checked.add(name.substring(0, name.length() - 4));
+				}
+			}
+		}
 		var file = folder.resolve("corrections.json");
 		if (!Files.exists(file)) {
 			content = new Content();
@@ -109,52 +101,24 @@ class Corrections {
 		if (content.width != review.width || content.height != review.height || content.tile_px != review.tilePx)
 			throw new IOException("The corrections of this slide were made with another tile size ("
 					+ content.tile_px + " instead of " + review.tilePx + " pixels)");
-		for (var tile : content.tiles)
-			answers.put(tile.col + "_" + tile.row, tile);
 	}
 
-	/** The answer for a tile, or null. */
-	Answer get(ReviewTile tile) {
-		var answer = answers.get(tile.key());
-		return answer == null ? null : new Answer(Verdict.valueOf(answer.verdict.toUpperCase()), answer.reason);
+	static boolean isAboutTissue(String status) {
+		return status.equals(KEPT) || status.equals(TOO_LITTLE);
 	}
 
-	/** Set the answer for a tile, or remove it with null, and save. */
-	void set(ReviewTile tile, Answer answer) throws IOException {
-		var old = answers.get(tile.key());
-		if (answer == null) {
-			answers.remove(tile.key());
-		} else {
-			var entry = new Tile();
-			entry.col = tile.col();
-			entry.row = tile.row();
-			entry.verdict = answer.verdict().id();
-			entry.reason = answer.reason();
-			entry.time = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
-			answers.put(tile.key(), entry);
-		}
-		try {
-			save();
-		} catch (IOException e) {
-			// What is shown must be what is on disk
-			if (old == null)
-				answers.remove(tile.key());
-			else
-				answers.put(tile.key(), old);
-			throw e;
-		}
-	}
-
+	/** How many tiles the user checked. */
 	int count() {
-		return answers.size();
+		return checked.size();
 	}
 
 	private Path maskFile(ReviewTile tile) {
 		return folder.resolve(tile.key() + ".png");
 	}
 
+	/** Whether the user checked the tile: its marks were changed or confirmed. */
 	boolean hasMask(ReviewTile tile) {
-		return hasMask.computeIfAbsent(tile.key(), k -> Files.exists(maskFile(tile)));
+		return checked.contains(tile.key());
 	}
 
 	/** The corrected marks, or null if there are none. */
@@ -173,21 +137,26 @@ class Corrections {
 			ImageIO.write(mask, "png", temp.toFile());
 			move(temp, maskFile(tile));
 		}
-		hasMask.put(tile.key(), mask != null);
+		if (mask == null)
+			checked.remove(tile.key());
+		else
+			checked.add(tile.key());
 	}
 
 	/**
-	 * The tiles of the random check: a few of every result, in random order. Drawn once per slide, so a new
-	 * review doesn't change them.
+	 * The tiles of the random check: a few kept and a few with too little tissue, in random order.
+	 * Drawn once per slide, so a new review doesn't change them.
 	 */
 	List<ReviewTile> sample() throws IOException {
 		if (content.sample.isEmpty()) {
 			var random = new Random(review.slide.hashCode());
 			var chosen = new ArrayList<Sampled>();
-			for (var status : review.counts.keySet()) {
-				var tiles = new ArrayList<>(review.tiles.stream().filter(t -> t.status().equals(status)).toList());
+			for (var status : List.of(KEPT, TOO_LITTLE)) {
+				var tiles = new ArrayList<>(review.tiles.stream()
+						.filter(t -> t.status().equals(status) && t.hasImage())
+						.toList());
 				Collections.shuffle(tiles, random);
-				int n = Math.min(tiles.size(), status.equals("kept") ? SAMPLE_KEPT : SAMPLE_PER_RESULT);
+				int n = Math.min(tiles.size(), status.equals(KEPT) ? SAMPLE_KEPT : SAMPLE_DROPPED);
 				for (var tile : tiles.subList(0, n)) {
 					var entry = new Sampled();
 					entry.col = tile.col();
@@ -197,19 +166,20 @@ class Corrections {
 					chosen.add(entry);
 				}
 			}
-			// Mixed, so the order doesn't tell what the rules decided
+			// Mixed, so stopping halfway leaves some of both
 			Collections.shuffle(chosen, random);
 			content.sample = chosen;
 			save();
 		}
 		return content.sample.stream()
 				.map(s -> review.tileAt((s.col + 0.5) * review.tilePx, (s.row + 0.5) * review.tilePx))
+				// Those drawn before could have had any result
+				.filter(t -> t != null && t.hasImage() && isAboutTissue(t.status()))
 				.toList();
 	}
 
 	private void save() throws IOException {
 		Files.createDirectories(folder);
-		content.tiles = new ArrayList<>(answers.values());
 		var temp = Files.createTempFile(folder, ".corrections", ".tmp");
 		Files.writeString(temp, new GsonBuilder().setPrettyPrinting().create().toJson(content));
 		move(temp, folder.resolve("corrections.json"));

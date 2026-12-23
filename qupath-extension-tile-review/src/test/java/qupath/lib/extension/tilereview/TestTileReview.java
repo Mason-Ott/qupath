@@ -129,19 +129,20 @@ class TestTileReview {
 			var corrections = new Corrections(folder, review);
 			assertFalse(Files.exists(folder), "Looking must not write anything");
 			var tile = review.tiles.get(0);
-			corrections.set(tile, new Corrections.Answer(Corrections.Verdict.DROP, "blurred"));
+			assertFalse(corrections.hasMask(tile));
 			var mask = new BufferedImage(224, 224, BufferedImage.TYPE_BYTE_GRAY);
 			TileWindow.paintLine(mask, 10, 10, 50, 10, 3, 1);
 			corrections.setMask(tile, mask);
 			sample = corrections.sample();
-			assertEquals(2, sample.size());
+			assertEquals(List.of(tile), sample, "Only tiles that depend on the marks");
+			assertEquals(1, corrections.count());
 		}
 		write(dir, 1);
 		try (var review = new SlideReview(dir)) {
 			var corrections = new Corrections(folder, review);
 			var tile = review.tiles.get(0);
-			assertEquals(new Corrections.Answer(Corrections.Verdict.DROP, "blurred"), corrections.get(tile));
-			assertNull(corrections.get(review.tiles.get(1)));
+			assertTrue(corrections.hasMask(tile));
+			assertFalse(corrections.hasMask(review.tiles.get(1)));
 			assertEquals(sample.stream().map(ReviewTile::key).toList(),
 					corrections.sample().stream().map(ReviewTile::key).toList());
 			var raster = corrections.readMask(tile).getRaster();
@@ -149,14 +150,63 @@ class TestTileReview {
 			assertEquals(1, raster.getSample(30, 12, 0));
 			assertEquals(0, raster.getSample(30, 14, 0));
 			assertEquals(0, raster.getSample(60, 10, 0));
-			corrections.set(tile, null);
 			corrections.setMask(tile, null);
-			assertNull(new Corrections(folder, review).get(tile));
+			assertEquals(0, new Corrections(folder, review).count());
 			assertNull(corrections.readMask(tile));
 		}
 		try (var files = Files.list(folder)) {
 			assertEquals(1, files.count(), "No temporary files are left");
 		}
+	}
+
+	@Test
+	void oldAnswersAreNotLost(@TempDir Path dir) throws IOException {
+		write(dir, 1);
+		var file = Files.createDirectories(dir.resolve("c")).resolve("corrections.json");
+		Files.writeString(file, """
+				{"format": 1, "slide": "a.svs", "width": 1900, "height": 1000, "tile_px": 1000,
+				 "sample": [{"col": 1, "row": 0, "stratum": "background: bright", "stratum_size": 1},
+				            {"col": 0, "row": 0, "stratum": "kept", "stratum_size": 1}],
+				 "tiles": [{"col": 0, "row": 0, "verdict": "keep", "time": "2026-12-01T00:00:00Z"}]}
+				""");
+		try (var review = new SlideReview(dir)) {
+			var corrections = new Corrections(file.getParent(), review);
+			var tile = review.tiles.get(0);
+			assertEquals(List.of(tile), corrections.sample(), "Background is no longer checked");
+			assertEquals(0, corrections.count(), "An answer without marks isn't a checked tile");
+			corrections.setMask(tile, new BufferedImage(224, 224, BufferedImage.TYPE_BYTE_GRAY));
+			var text = Files.readString(file);
+			assertTrue(text.contains("\"verdict\": \"keep\"") && text.contains("2026-12-01T00:00:00Z"), text);
+		}
+	}
+
+	@Test
+	void marksDecideOnlyAboutTissue() {
+		assertEquals("too little tissue", TileWindow.expected("kept", 0.2499, 0.25));
+		assertEquals("kept", TileWindow.expected("too little tissue", 0.25, 0.25));
+		assertEquals("blurred", TileWindow.expected("blurred", 0.9, 0.25));
+		assertEquals("kept", TileWindow.expected("kept", 0.01, null));
+	}
+
+	@Test
+	void thinPenPaintsThePixelUnderTheMouse() {
+		var mask = new BufferedImage(224, 224, BufferedImage.TYPE_BYTE_GRAY);
+		TileWindow.paintLine(mask, 10.05, 20.95, 10.05, 20.95, 0.1, 1);
+		assertEquals(1, mask.getRaster().getSample(10, 20, 0));
+		TileWindow.paintLine(mask, 30, 30, 40, 37, 0.1, 1);
+		int n = 0;
+		for (int x = 30; x < 40; x++) {
+			boolean found = false;
+			for (int y = 0; y < 224; y++) {
+				if (mask.getRaster().getSample(x, y, 0) == 1) {
+					found = true;
+					n++;
+				}
+			}
+			assertTrue(found, "No gap at " + x);
+		}
+		assertTrue(n <= 20, "Stays thin: " + n);
+		TileWindow.paintLine(mask, -5, -5, 230, 230, 0.1, 1);
 	}
 
 	@Test
