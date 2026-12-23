@@ -48,6 +48,7 @@ import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
 import javafx.scene.shape.Circle;
+import javafx.scene.shape.Rectangle;
 import javafx.stage.Stage;
 import javafx.stage.Window;
 import qupath.lib.common.ThreadTools;
@@ -72,14 +73,13 @@ class TileWindow {
 	private static final int GLASS_COLOR = 0x30A0FF;
 
 	/**
-	 * The only reasons to drop a tile, on the keys 1 to 3. Anything in it that isn't tissue (ink, folds, debris) is
-	 * masked instead, and blood is kept.
+	 * The only reasons to drop a tile, on the keys 1 and 2. Anything in it that isn't tissue (ink, folds, debris) is
+	 * masked instead, and blood is kept. Too little tissue is always judged after masking.
 	 */
-	private static final List<String> REASONS = List.of("too little tissue", "too little tissue after masking",
-			"blurred");
+	private static final List<String> REASONS = List.of("too little tissue", "blurred");
 
 	private enum Tool {
-		DRAW, ERASE, PICK
+		WAND, PEN, ERASE
 	}
 
 	/** The pictures below the large one. The first is the one to draw on. */
@@ -137,13 +137,12 @@ class TileWindow {
 	private final Map<Button, Corrections.Answer> answerButtons = new LinkedHashMap<>();
 	private final VBox maskTools = new VBox(8);
 	private final ToggleGroup tools = new ToggleGroup();
-	private final Label sizeLabel = new Label("Size");
 	private final ToggleButton nonTissue = new ToggleButton("Not tissue  (N)");
 	private final ToggleButton blood = new ToggleButton("Blood  (R)");
 	private final Label tissue = new Label();
 	private final Label help = new Label();
 	private final Slider brush = new Slider(2, 80, 16);
-	private final Slider reach = new Slider(10, 150, 60);
+	private final Slider wand = new Slider(20, 200, Wand.RADIUS);
 	private final CheckBox goOn = new CheckBox("Go to the next tile after an answer");
 
 	/** The latest tile asked for. Results for an earlier one are thrown away. */
@@ -160,11 +159,10 @@ class TileWindow {
 	private final ArrayDeque<BufferedImage> undo = new ArrayDeque<>();
 	private double lastX;
 	private double lastY;
-	/** While an area is being picked: the tile at the size of the mask, where it started, and the mark. */
-	private BufferedImage pickFrom;
-	private double pickX;
-	private double pickY;
-	private int pickValue;
+	/** The mark being drawn, or 0 while erasing. */
+	private int drawValue;
+	/** The raw tile as the wand sees it, made when it is first used on a tile. */
+	private Wand wandImage;
 
 	TileWindow(Window window, Owner owner) {
 		this.owner = owner;
@@ -186,6 +184,7 @@ class TileWindow {
 		cursor.setVisible(false);
 		canvas.setMinSize(VIEW, VIEW);
 		canvas.setMaxSize(VIEW, VIEW);
+		canvas.setClip(new Rectangle(VIEW, VIEW));
 		installDrawing();
 		var left = new VBox(8, canvas, previews);
 		left.setPadding(new Insets(0, 10, 10, 10));
@@ -266,17 +265,19 @@ class TileWindow {
 	}
 
 	private void buildMaskTools() {
-		var row = new HBox(6, tool("Draw  (B)", Tool.DRAW), tool("Erase  (E)", Tool.ERASE),
-				tool("Pick area  (A)", Tool.PICK));
+		var row = new HBox(6, tool("Wand  (W)", Tool.WAND), tool("Pen  (P)", Tool.PEN),
+				tool("Erase  (E)", Tool.ERASE));
 		tools.selectedToggleProperty().addListener((v, o, n) -> {
-			if (n != null)
+			if (n == null) {
+				// One is always chosen
+				o.setSelected(true);
+				return;
+			}
+			if (shown != Step.MASK)
 				show(Step.MASK);
 			updateSize();
-			canvas.setCursor(selectedTool() == Tool.PICK ? Cursor.CROSSHAIR
-					: n == null ? Cursor.DEFAULT : Cursor.NONE);
-			cursor.setVisible(false);
 		});
-		for (var slider : List.of(brush, reach)) {
+		for (var slider : List.of(brush, wand)) {
 			slider.setFocusTraversable(false);
 			slider.managedProperty().bind(slider.visibleProperty());
 			HBox.setHgrow(slider, Priority.ALWAYS);
@@ -301,9 +302,8 @@ class TileWindow {
 		});
 		nonTissue.setSelected(true);
 		tissue.setWrapText(true);
-		cursor.radiusProperty().bind(brush.valueProperty());
-		updateSize();
-		var size = new HBox(8, sizeLabel, brush, reach);
+		choose(Tool.WAND);
+		var size = new HBox(8, new Label("Size"), brush, wand);
 		size.setAlignment(Pos.CENTER_LEFT);
 		help.setWrapText(true);
 		maskTools.getChildren().setAll(new Separator(), heading("Is everything marked that should be?"), tissue, new HBox(6, nonTissue, blood), row, size, help,
@@ -327,22 +327,18 @@ class TileWindow {
 		return toggle == null ? null : (Tool)toggle.getUserData();
 	}
 
-	/** Choose a tool, or put it away if it was chosen already. */
 	private void choose(Tool tool) {
-		if (!maskTools.isVisible())
-			return;
-		var toggle = tools.getToggles().stream().filter(t -> t.getUserData() == tool).findFirst().orElseThrow();
-		tools.selectToggle(toggle.isSelected() ? null : toggle);
+		tools.getToggles().stream().filter(t -> t.getUserData() == tool).forEach(tools::selectToggle);
 	}
 
 	private void updateSize() {
-		boolean pick = selectedTool() == Tool.PICK;
-		sizeLabel.setText(pick ? "Colour range" : "Brush size");
-		help.setText(selectedTool() == null ? "Choose a tool to change it. Hold Space to see the raw tile."
-				: pick ? "Click to mark an area of one colour. Hold and drag to take in more. Right button erases."
-				: "Scroll to change the size. Right button erases.");
-		reach.setVisible(pick);
-		brush.setVisible(!pick);
+		boolean isWand = selectedTool() == Tool.WAND;
+		help.setText((isWand ? "Click or drag: it selects what looks alike, inside the circle."
+				: "Drag to draw.") + " Right button erases. Scroll to change the size.");
+		wand.setVisible(isWand);
+		brush.setVisible(!isWand);
+		cursor.radiusProperty().bind((isWand ? wand : brush).valueProperty());
+		cursor.setStrokeWidth(isWand ? 0.5 : 1);
 	}
 
 	private void keyPressed(KeyEvent e) {
@@ -365,9 +361,9 @@ class TileWindow {
 				case U -> give(new Corrections.Answer(Corrections.Verdict.UNSURE, null));
 				case N -> nonTissue.setSelected(true);
 				case R -> blood.setSelected(true);
-				case B -> choose(Tool.DRAW);
+				case W -> choose(Tool.WAND);
+				case P -> choose(Tool.PEN);
 				case E -> choose(Tool.ERASE);
-				case A -> choose(Tool.PICK);
 				case M -> {
 					if (maskTools.isVisible())
 						saveMask();
@@ -402,7 +398,7 @@ class TileWindow {
 		current = tile;
 		loaded = null;
 		drawing = false;
-		pickFrom = null;
+		wandImage = null;
 		undo.clear();
 		this.review = review;
 		this.corrections = corrections;
@@ -445,8 +441,7 @@ class TileWindow {
 				}
 				loaded = result;
 				maskTools.setVisible(corrections != null && result.mask != null);
-				if (!maskTools.isVisible())
-					canvas.setCursor(Cursor.DEFAULT);
+				cursor.setVisible(false);
 				refresh();
 			});
 		});
@@ -539,11 +534,7 @@ class TileWindow {
 				var frame = new VBox(view);
 				frame.setStyle("-fx-padding: 2; -fx-background-color: " + (step == shown ? "#0096c9;" : "transparent;"));
 				var box = new VBox(2, frame, new Label(step.label));
-				box.setOnMousePressed(e -> {
-					if (step != Step.MASK)
-						tools.selectToggle(null);
-					show(step);
-				});
+				box.setOnMousePressed(e -> show(step));
 				views.add(box);
 			}
 		}
@@ -580,56 +571,36 @@ class TileWindow {
 	private void installDrawing() {
 		canvas.addEventHandler(MouseEvent.MOUSE_PRESSED, e -> {
 			var tool = selectedTool();
-			if (tool == null || loaded == null || loaded.mask == null || showRaw)
+			if (corrections == null || loaded == null || loaded.mask == null || showRaw || shown != Step.MASK)
 				return;
 			undo.push(copy(loaded.mask));
 			if (undo.size() > 30)
 				undo.removeLast();
-			int value = tool == Tool.ERASE || e.getButton() == MouseButton.SECONDARY ? 0 : mark();
+			drawValue = tool == Tool.ERASE || e.getButton() == MouseButton.SECONDARY ? 0 : mark();
 			drawing = true;
-			if (tool == Tool.PICK) {
-				pickX = e.getX();
-				pickY = e.getY();
-				pickValue = value;
-				pickFrom = scale(loaded.raw, loaded.mask.getWidth());
-				pick(e);
-				return;
-			}
 			lastX = e.getX();
 			lastY = e.getY();
 			stroke(e);
 		});
 		canvas.addEventHandler(MouseEvent.MOUSE_DRAGGED, e -> {
 			moveCursor(e);
-			if (drawing && pickFrom != null)
-				pick(e);
-			else if (drawing)
+			if (drawing)
 				stroke(e);
 		});
 		canvas.addEventHandler(MouseEvent.MOUSE_RELEASED, e -> {
 			if (!drawing)
 				return;
 			drawing = false;
-			pickFrom = null;
 			saveMask();
 			refresh();
 		});
 		canvas.addEventHandler(MouseEvent.MOUSE_MOVED, this::moveCursor);
 		canvas.addEventHandler(MouseEvent.MOUSE_EXITED, e -> cursor.setVisible(false));
 		canvas.addEventHandler(ScrollEvent.SCROLL, e -> {
-			var slider = selectedTool() == Tool.PICK ? reach : brush;
+			var slider = selectedTool() == Tool.WAND ? wand : brush;
 			slider.setValue(slider.getValue() * (e.getDeltaY() > 0 ? 1.15 : 1 / 1.15));
 			e.consume();
 		});
-	}
-
-	/** Pick the area around where the button went down. The further the mouse is dragged, the more colours join. */
-	private void pick(MouseEvent e) {
-		double range = reach.getValue() + Math.hypot(e.getX() - pickX, e.getY() - pickY) / 2;
-		double scale = loaded.mask.getWidth() / VIEW;
-		loaded.mask = copy(undo.peek());
-		pickArea(pickFrom, loaded.mask, (int)(pickX * scale), (int)(pickY * scale), range, pickValue);
-		refreshLarge();
 	}
 
 	private int mark() {
@@ -637,18 +608,31 @@ class TileWindow {
 	}
 
 	private void moveCursor(MouseEvent e) {
-		var tool = selectedTool();
-		cursor.setVisible(maskTools.isVisible() && (tool == Tool.DRAW || tool == Tool.ERASE));
+		boolean canDraw = maskTools.isVisible() && shown == Step.MASK && !showRaw;
+		cursor.setVisible(canDraw);
+		canvas.setCursor(!canDraw ? Cursor.DEFAULT : selectedTool() == Tool.WAND ? Cursor.CROSSHAIR : Cursor.NONE);
 		cursor.setCenterX(e.getX());
 		cursor.setCenterY(e.getY());
 	}
 
 	/** Draw from the last position to this one. */
 	private void stroke(MouseEvent e) {
-		int value = selectedTool() == Tool.ERASE || e.isSecondaryButtonDown() ? 0 : mark();
-		double scale = loaded.mask.getWidth() / VIEW;
-		paintLine(loaded.mask, lastX * scale, lastY * scale, e.getX() * scale, e.getY() * scale,
-				brush.getValue() * scale, value);
+		if (selectedTool() == Tool.WAND) {
+			if (wandImage == null)
+				wandImage = new Wand(loaded.raw);
+			double scale = SIZE / VIEW;
+			// Often enough that a fast drag leaves no gaps
+			int steps = 1 + (int)(Math.hypot(e.getX() - lastX, e.getY() - lastY) / 10);
+			for (int i = 1; i <= steps; i++) {
+				double x = lastX + (e.getX() - lastX) * i / steps;
+				double y = lastY + (e.getY() - lastY) * i / steps;
+				wandImage.select(x * scale, y * scale, wand.getValue() * scale, loaded.mask, drawValue);
+			}
+		} else {
+			double scale = loaded.mask.getWidth() / VIEW;
+			paintLine(loaded.mask, lastX * scale, lastY * scale, e.getX() * scale, e.getY() * scale,
+					brush.getValue() * scale, drawValue);
+		}
 		lastX = e.getX();
 		lastY = e.getY();
 		refreshLarge();
@@ -672,49 +656,6 @@ class TileWindow {
 					mask.getRaster().setSample(x, y, 0, value);
 			}
 		}
-	}
-
-	/**
-	 * Set the connected area around a pixel that has about the same colour, plus 2 pixels around it for the
-	 * blended edge.
-	 *
-	 * @param range how far a colour may be from that of the pixel (distance in RGB)
-	 */
-	static void pickArea(BufferedImage raw, BufferedImage mask, int startX, int startY, double range, int value) {
-		int w = mask.getWidth();
-		int h = mask.getHeight();
-		if (startX < 0 || startY < 0 || startX >= w || startY >= h)
-			return;
-		int seed = raw.getRGB(startX, startY);
-		var seen = new boolean[w * h];
-		var queue = new ArrayDeque<Integer>();
-		queue.add(startY * w + startX);
-		seen[startY * w + startX] = true;
-		while (!queue.isEmpty()) {
-			int at = queue.remove();
-			int x = at % w;
-			int y = at / w;
-			for (int dy = -2; dy <= 2; dy++) {
-				for (int dx = -2; dx <= 2; dx++) {
-					if (x + dx >= 0 && y + dy >= 0 && x + dx < w && y + dy < h)
-						mask.getRaster().setSample(x + dx, y + dy, 0, value);
-				}
-			}
-			int[] next = {x > 0 ? at - 1 : -1, x < w - 1 ? at + 1 : -1, y > 0 ? at - w : -1, y < h - 1 ? at + w : -1};
-			for (int n : next) {
-				if (n >= 0 && !seen[n] && distance(raw.getRGB(n % w, n / w), seed) <= range) {
-					seen[n] = true;
-					queue.add(n);
-				}
-			}
-		}
-	}
-
-	private static double distance(int a, int b) {
-		int dr = (a >> 16 & 0xFF) - (b >> 16 & 0xFF);
-		int dg = (a >> 8 & 0xFF) - (b >> 8 & 0xFF);
-		int db = (a & 0xFF) - (b & 0xFF);
-		return Math.sqrt(dr * dr + dg * dg + db * db);
 	}
 
 	private void undo() {

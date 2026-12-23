@@ -173,25 +173,29 @@ class TestTileReview {
 	}
 
 	@Test
-	void picksOnlyTheConnectedArea() {
-		var raw = new BufferedImage(50, 50, BufferedImage.TYPE_INT_RGB);
+	void wandSelectsWhatLooksAlike() {
+		var raw = new BufferedImage(448, 448, BufferedImage.TYPE_INT_RGB);
 		var g = raw.createGraphics();
 		g.setColor(java.awt.Color.PINK);
-		g.fillRect(0, 0, 50, 50);
+		g.fillRect(0, 0, 448, 448);
 		g.setColor(java.awt.Color.BLUE);
-		g.fillRect(10, 0, 5, 50);
-		g.fillRect(30, 0, 5, 50);
+		g.fillRect(100, 0, 40, 448);
+		g.fillRect(180, 0, 40, 448);
 		g.dispose();
-		var mask = new BufferedImage(50, 50, BufferedImage.TYPE_BYTE_GRAY);
-		TileWindow.pickArea(raw, mask, 12, 25, 60, 1);
+		var mask = new BufferedImage(224, 224, BufferedImage.TYPE_BYTE_GRAY);
 		var raster = mask.getRaster();
-		assertEquals(1, raster.getSample(12, 0, 0));
-		assertEquals(1, raster.getSample(8, 25, 0), "The edge is included");
-		assertEquals(0, raster.getSample(7, 25, 0));
-		assertEquals(0, raster.getSample(32, 25, 0), "Ink that isn't connected is left");
-		TileWindow.pickArea(raw, mask, 12, 25, 60, 0);
-		assertEquals(0, raster.getSample(12, 25, 0));
-		TileWindow.pickArea(raw, mask, 50, 25, 60, 1);
+		var wand = new Wand(raw);
+		wand.select(120, 200, 60, mask, 1);
+		assertEquals(1, raster.getSample(60, 100, 0));
+		assertEquals(1, raster.getSample(60, 80, 0));
+		assertEquals(1, raster.getSample(52, 100, 0), "Close to the edge of the ink");
+		assertEquals(0, raster.getSample(45, 100, 0), "Not the tissue next to it");
+		assertEquals(0, raster.getSample(100, 100, 0), "Not ink that isn't connected");
+		assertEquals(0, raster.getSample(60, 60, 0), "Not outside the circle");
+		wand.select(120, 200, 60, mask, 0);
+		assertEquals(0, raster.getSample(60, 100, 0));
+		wand.select(-5, 200, 60, mask, 1);
+		wand.select(448, 200, 60, mask, 1);
 	}
 
 	@Test
