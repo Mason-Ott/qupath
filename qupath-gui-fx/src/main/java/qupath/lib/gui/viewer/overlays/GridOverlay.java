@@ -47,6 +47,12 @@ import java.awt.image.BufferedImage;
 public class GridOverlay extends AbstractOverlay {
 
 	/**
+	 * The least distance between grid lines on screen, in screen pixels, for them to be drawn.
+	 * Lines drawn closer than this mostly cover the image rather than divide it up.
+	 */
+	private static final double MIN_SCREEN_SPACING = 8;
+
+	/**
 	 * Constructor.
 	 * @param overlayOptions overlay options to control the grid display
 	 */
@@ -109,30 +115,24 @@ public class GridOverlay extends AbstractOverlay {
 			int minImageY = imageRegion.getY();
 			int maxImageY = imageRegion.getY() + imageRegion.getHeight();
 			
-			// Draw horizontal & vertical lines within the visible range
-			// If the lines will be too dense, fill a rectangle instead
-			if (spaceXpx > 0) {
-				if (spaceXpx > downsample) {
-					for (double x = startXpx; x < server.getWidth(); x += spaceXpx) {
-						// Check if we are within range
-						if (x < minImageX || x > maxImageX)
-							continue;
-						g2d.drawLine((int)(x + .5), minImageY, (int)(x + .5), maxImageY);
-					}
-				} else {
-					g2d.fillRect(imageRegion.getX(), imageRegion.getY(), imageRegion.getWidth(), imageRegion.getHeight());
+			// Draw horizontal & vertical lines within the visible range.
+			// If the lines would be too dense on screen, draw nothing in that direction: filling instead
+			// covered the whole image with the (translucent) overlay colour, which only looked like a darker image.
+			double minSpacing = MIN_SCREEN_SPACING * downsample;
+			if (spaceXpx > 0 && spaceXpx >= minSpacing) {
+				for (double x = startXpx; x < server.getWidth(); x += spaceXpx) {
+					// Check if we are within range
+					if (x < minImageX || x > maxImageX)
+						continue;
+					g2d.drawLine((int)(x + .5), minImageY, (int)(x + .5), maxImageY);
 				}
 			}
-			if (spaceYpx > 0 && spaceYpx >= downsample) {
-				if (spaceYpx > downsample) {
-					for (double y = startYpx; y < server.getHeight(); y += spaceYpx) {
-						// Check if we are within range
-						if (y < minImageY || y > maxImageY)
-							continue;
-						g2d.drawLine(minImageX, (int)(y + .5), maxImageX, (int)(y + .5));
-					}				
-				} else {
-					g2d.fillRect(imageRegion.getX(), imageRegion.getY(), imageRegion.getWidth(), imageRegion.getHeight());
+			if (spaceYpx > 0 && spaceYpx >= minSpacing) {
+				for (double y = startYpx; y < server.getHeight(); y += spaceYpx) {
+					// Check if we are within range
+					if (y < minImageY || y > maxImageY)
+						continue;
+					g2d.drawLine(minImageX, (int)(y + .5), maxImageX, (int)(y + .5));
 				}
 			}
 			
