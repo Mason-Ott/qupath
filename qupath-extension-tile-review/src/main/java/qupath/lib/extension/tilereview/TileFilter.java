@@ -33,8 +33,11 @@ class TileFilter {
 	final Set<String> statuses = new HashSet<>();
 	final Set<Change> changes = EnumSet.noneOf(Change.class);
 
+	/** Says what the status of a tile is now. */
+	Decisions decisions;
+
 	boolean shows(ReviewTile tile) {
-		return statuses.contains(tile.status())
+		return statuses.contains(decisions.status(tile))
 				&& (changes.isEmpty() || changes.stream().anyMatch(c -> c.in(tile)));
 	}
 

@@ -17,6 +17,7 @@ import org.slf4j.LoggerFactory;
 import com.google.gson.JsonObject;
 
 import javafx.application.Platform;
+import javafx.beans.property.BooleanProperty;
 import javafx.embed.swing.SwingFXUtils;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -97,7 +98,11 @@ class TileWindow {
 		BufferedImage found;
 		/** The marks ({@link Corrections#MASKED}, {@link Corrections#BLOOD}): the user's if there are any, otherwise the rules'. */
 		BufferedImage mask;
+		/** What the rules mark. */
+		BufferedImage rules;
 		BufferedImage finalTile;
+		/** The raw tile at the size of the final one. */
+		BufferedImage small;
 	}
 
 	/** What the window asks of its owner. */
@@ -120,6 +125,12 @@ class TileWindow {
 	}
 
 	private final Owner owner;
+	/** Whether the pictures are those of the user's marks or of the rules'. Shared with the slide. */
+	private final BooleanProperty mine;
+	/** The thresholds the user is trying on the slide, or null if they are the config's. */
+	private Decisions tried;
+	private final VBox drawTools = new VBox(8);
+	private final Label rulesNote = new Label("This is what the rules mark. Press X, or start drawing, to go back to yours.");
 	private final Stage stage = new Stage();
 	private final ExecutorService pool = Executors.newSingleThreadExecutor(
 			ThreadTools.createThreadFactory("tile-review-window-", true));
@@ -170,8 +181,10 @@ class TileWindow {
 	/** The raw tile as the wand sees it, made when it is first used on a tile. */
 	private Wand wandImage;
 
-	TileWindow(Window window, Owner owner) {
+	TileWindow(Window window, BooleanProperty mine, Owner owner) {
 		this.owner = owner;
+		this.mine = mine;
+		mine.addListener((v, o, n) -> versionChanged());
 
 		title.setStyle("-fx-font-weight: bold; -fx-font-size: 1.2em;");
 		var gap = new Region();
@@ -201,10 +214,15 @@ class TileWindow {
 
 		details.setWrapText(true);
 		buildMaskTools();
-		for (var node : List.of(result, maskTools))
+		rulesNote.setWrapText(true);
+		for (var node : List.of(result, maskTools, drawTools, rulesNote))
 			node.managedProperty().bind(node.visibleProperty());
 		result.setWrapText(true);
-		var side = new VBox(12, decision, result, maskTools, new Separator(), details);
+		rulesNote.setVisible(!mine.get());
+		drawTools.setVisible(mine.get());
+		var version = new HBox(8, new Label("Show"), ReviewPane.versionToggle(mine), new Label("switch with X"));
+		version.setAlignment(Pos.CENTER_LEFT);
+		var side = new VBox(12, version, decision, result, maskTools, new Separator(), details);
 		side.setPadding(new Insets(0, 14, 10, 4));
 		var scroll = new ScrollPane(side);
 		scroll.setFitToWidth(true);
@@ -297,9 +315,11 @@ class TileWindow {
 		done.setMaxWidth(Double.MAX_VALUE);
 		done.setPrefHeight(44);
 		done.setStyle("-fx-font-size: 1.2em; -fx-font-weight: bold; -fx-text-fill: #00875f;");
-		maskTools.getChildren().setAll(done, new Separator(), heading("Is everything marked that should be?"), tissue, new HBox(6, nonTissue, blood), row, size, help,
+		drawTools.getChildren().setAll(new HBox(6, nonTissue, blood), row, size, help,
 				new HBox(6, button("Undo", "Ctrl+Z", this::undo),
 						button("Reset", "Back to what the rules marked", this::resetMask)));
+		maskTools.getChildren().setAll(done, new Separator(), heading("Is everything marked that should be?"), tissue,
+				rulesNote, drawTools);
 	}
 
 	private ToggleButton tool(String text, Tool tool) {
@@ -348,6 +368,10 @@ class TileWindow {
 					owner.closed();
 				}
 				case SPACE -> setShowRaw(true);
+				case X -> {
+					if (!drawing)
+						mine.set(!mine.get());
+				}
 				case N -> nonTissue.setSelected(true);
 				case R -> blood.setSelected(true);
 				case W -> choose(Tool.WAND);
@@ -368,6 +392,30 @@ class TileWindow {
 	void hide() {
 		current = null;
 		stage.hide();
+	}
+
+	/** @param tried what the thresholds tried on the slide lead to, or null if they are the config's */
+	void setTried(Decisions tried) {
+		this.tried = tried;
+		describe();
+	}
+
+	private void versionChanged() {
+		rulesNote.setVisible(!mine.get());
+		drawTools.setVisible(mine.get());
+		if (loaded != null)
+			refresh();
+	}
+
+	/** The marks of the version shown. */
+	private BufferedImage marks() {
+		return mine.get() ? loaded.mask : loaded.rules;
+	}
+
+	/** The final tile of the version shown. */
+	private BufferedImage finalTile() {
+		return mine.get() ? corrected(review, current, loaded.finalTile, loaded.small, loaded.rules, loaded.mask)
+				: loaded.finalTile;
 	}
 
 	/** Say which tile was done last. */
@@ -410,10 +458,12 @@ class TileWindow {
 				if (tile.hasImage()) {
 					result.finalTile = review.readFinal(tile);
 					result.found = review.readMask(tile);
+					result.rules = markedByRules(review, result.found);
+					result.small = scale(result.raw, result.finalTile.getWidth());
 					result.mask = corrections == null ? null : corrections.readMask(tile);
 					if (result.mask == null || result.mask.getWidth() != result.found.getWidth()
 							|| result.mask.getHeight() != result.found.getHeight())
-						result.mask = markedByRules(review, result.found);
+						result.mask = copy(result.rules);
 				}
 			} catch (IOException | RuntimeException e) {
 				logger.warn("Could not load tile {}", tile.key(), e);
@@ -448,6 +498,8 @@ class TileWindow {
 		var text = describe(review, current);
 		if (corrections != null && corrections.hasMask(current))
 			text = "\u2713 You checked this tile.\n" + text;
+		if (tried != null)
+			text = "With the thresholds you are trying on the slide: " + tried.status(current) + ".\n" + text;
 		details.setText(text);
 	}
 
@@ -481,7 +533,7 @@ class TileWindow {
 			return;
 		double after = tissueShare(loaded.found, loaded.mask);
 		var min = minTissue(review);
-		tissue.setText("Tissue: " + percent(tissueShare(loaded.found, null)) + " before masking, " + percent(after) + " after"
+		tissue.setText("Tissue: " + percent(tissueShare(loaded.found, null)) + " before masking, " + percent(tissueShare(loaded.found, marks())) + " after"
 				+ (min == null ? "" : " (at least " + percent(min) + " to keep the tile)"));
 		var status = expected(current.status(), after, min);
 		if (status.equals(current.status())) {
@@ -514,12 +566,12 @@ class TileWindow {
 			return loaded.raw;
 		return switch (step) {
 			case RAW -> loaded.raw;
-			case FILTERING -> highlight(loaded.raw, loaded.found, loaded.mask);
-			case MASKED -> whiteOut(loaded.raw, loaded.mask);
-			case FINAL -> scale(loaded.finalTile, SIZE);
+			case FILTERING -> highlight(loaded.raw, loaded.found, marks());
+			case MASKED -> whiteOut(loaded.raw, marks());
+			case FINAL -> scale(finalTile(), SIZE);
 			// At the size of the final tile, or the lost detail would hide the change of colour
-			case CHANGE -> difference(scale(scale(whiteOut(loaded.raw, loaded.mask), loaded.finalTile.getWidth()), SIZE),
-					scale(loaded.finalTile, SIZE));
+			case CHANGE -> difference(scale(scale(whiteOut(loaded.raw, marks()), loaded.finalTile.getWidth()), SIZE),
+					scale(finalTile(), SIZE));
 		};
 	}
 
@@ -538,7 +590,7 @@ class TileWindow {
 		var step = showRaw || loaded.mask == null ? Step.RAW : shown;
 		var base = switch (step) {
 			case RAW, FILTERING, MASKED -> loaded.full;
-			case FINAL -> loaded.finalTile;
+			case FINAL -> finalTile();
 			case CHANGE -> picture(step);
 		};
 		var out = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
@@ -558,7 +610,7 @@ class TileWindow {
 
 		int w = loaded.mask.getWidth();
 		int h = loaded.mask.getHeight();
-		int[] mask = loaded.mask.getRaster().getSamples(0, 0, w, h, 0, (int[])null);
+		int[] mask = marks().getRaster().getSamples(0, 0, w, h, 0, (int[])null);
 		int[] found = loaded.found.getRaster().getSamples(0, 0, w, h, 0, (int[])null);
 		var cols = new int[size];
 		var rows = new int[size];
@@ -676,6 +728,7 @@ class TileWindow {
 			panning = !drawing && (e.getButton() == MouseButton.MIDDLE || e.isShortcutDown());
 			if (panning || drawing || corrections == null || loaded == null || loaded.mask == null || showRaw)
 				return;
+			mine.set(true);
 			undo.push(copy(loaded.mask));
 			if (undo.size() > 30)
 				undo.removeLast();
@@ -783,7 +836,7 @@ class TileWindow {
 	}
 
 	private void undo() {
-		if (loaded == null || undo.isEmpty() || drawing)
+		if (loaded == null || undo.isEmpty() || drawing || !mine.get())
 			return;
 		loaded.mask = undo.pop();
 		outlined = true;
@@ -795,7 +848,7 @@ class TileWindow {
 		if (loaded == null || loaded.mask == null)
 			return;
 		undo.push(copy(loaded.mask));
-		loaded.mask = markedByRules(review, loaded.found);
+		loaded.mask = copy(loaded.rules);
 		outlined = true;
 		store(null);
 		refresh();
@@ -848,6 +901,61 @@ class TileWindow {
 		g.drawImage(region, 0, 0, (int)Math.round(w * scale), (int)Math.round(h * scale), null);
 		g.dispose();
 		return out;
+	}
+
+	/**
+	 * The final tile as the user's marks would make it. The stain is not estimated again: only pixels with another
+	 * mark than the rules' change.
+	 *
+	 * @param finalTile the final tile of the rules
+	 * @param raw the raw tile, of the same size
+	 */
+	static BufferedImage corrected(SlideReview review, ReviewTile tile, BufferedImage finalTile, BufferedImage raw,
+			BufferedImage rules, BufferedImage marks) {
+		var rbc = review.stain.get("rbc");
+		boolean rawBlood = rbc != null && !rbc.isJsonNull() && rbc.getAsString().equals("raw");
+		var recolour = tile.value("normalised") == 1 ? review.recolour : null;
+		int w = finalTile.getWidth();
+		int h = finalTile.getHeight();
+		var out = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+		for (int y = 0; y < h; y++) {
+			for (int x = 0; x < w; x++) {
+				int was = rules.getRaster().getSample(x * rules.getWidth() / w, y * rules.getHeight() / h, 0);
+				int is = marks.getRaster().getSample(x * marks.getWidth() / w, y * marks.getHeight() / h, 0);
+				if (!rawBlood) {
+					// Blood is treated like the rest
+					was = was == Corrections.BLOOD ? 0 : was;
+					is = is == Corrections.BLOOD ? 0 : is;
+				}
+				out.setRGB(x, y, was == is ? finalTile.getRGB(x, y) : is == Corrections.MASKED ? 0xFFFFFF
+						: is == Corrections.BLOOD || recolour == null ? raw.getRGB(x, y) : recolour(raw.getRGB(x, y), recolour));
+			}
+		}
+		return out;
+	}
+
+	/** The same as STAMP's SlideMacenko: a matrix on the optical densities. */
+	static int recolour(int rgb, double[][] matrix) {
+		var density = new double[3];
+		for (int c = 0; c < 3; c++)
+			density[c] = -Math.log(((rgb >> 16 - 8 * c & 0xFF) + 1) / 240.0);
+		int out = 0;
+		for (var row : matrix) {
+			double d = row[0] * density[0] + row[1] * density[1] + row[2] * density[2];
+			out = out << 8 | (int)Math.min(255, 240 * Math.exp(-d));
+		}
+		return out;
+	}
+
+	/** The final tile with the user's marks, or null if there are none. Safe to call from any thread. */
+	static BufferedImage readCorrected(SlideReview review, ImageServer<BufferedImage> server, ReviewTile tile,
+			Corrections corrections) throws IOException {
+		var marks = corrections.readMask(tile);
+		if (marks == null)
+			return null;
+		var finalTile = review.readFinal(tile);
+		return corrected(review, tile, finalTile, scale(readRaw(review, server, tile, SIZE), finalTile.getWidth()),
+				markedByRules(review, review.readMask(tile)), marks);
 	}
 
 	private static BufferedImage scale(BufferedImage img, int size) {

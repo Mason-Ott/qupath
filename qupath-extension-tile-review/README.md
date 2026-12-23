@@ -27,6 +27,16 @@ shows those tiles. **Only tiles with any of these** narrows them down to tiles w
 and so on. With the Move tool, click a tile to see every step side by side; the arrow keys go to the
 next and previous tile shown.
 
+**Rules / Mine** (`X`, on the slide and in the tile window) switches between what the settings do and the same with your
+corrected marks: the results, the counts and the pictures of the corrected tiles. The stain isn't estimated again for
+your version, so only pixels you marked differently change.
+
+**Try other thresholds** shows which tiles would be kept with another least share of tissue
+(`min_tissue_after_masking`) or another brightness from which a pixel is glass (`background_cutoff`). Tiles change
+colour as you move a slider; untick a result to hide its tiles. Nothing is saved: put the value you like in the config.
+The brightness slider needs a review made by a STAMP version that measures it. Tiles STAMP's tiler skipped as
+background have no image, so they stay dropped at any threshold.
+
 ## Correcting the rules
 
 In the tile window, correct what is **marked**; there is no need to say whether to keep the tile. Mark ink, folds

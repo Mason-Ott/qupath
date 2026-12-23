@@ -1,5 +1,6 @@
 package qupath.lib.extension.tilereview;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -87,6 +88,7 @@ class TestTileReview {
 			var kept = review.tiles.get(0);
 			var background = review.tiles.get(1);
 			var filter = new TileFilter();
+			filter.decisions = new Decisions(review);
 			assertFalse(filter.shows(kept));
 			filter.statuses.add("kept");
 			filter.statuses.add("background: bright");
@@ -186,6 +188,112 @@ class TestTileReview {
 		assertEquals("kept", TileWindow.expected("too little tissue", 0.25, 0.25));
 		assertEquals("blurred", TileWindow.expected("blurred", 0.9, 0.25));
 		assertEquals("kept", TileWindow.expected("kept", 0.01, null));
+	}
+
+	/** A row of tiles with an image: status, tissue at 200 and at 220, and why else it would be dropped. */
+	private static SlideReview reviewWithThresholds(Path dir) throws IOException {
+		write(dir, 1);
+		Files.writeString(dir.resolve("manifest.json"), """
+				{"format": 1, "slide": "a.svs", "width": 6000, "height": 1000, "tile_px": 1000,
+				 "image_px": 224, "columns": 6, "rows": 1,
+				 "filters": {"min_tissue_after_masking": 0.25, "background_cutoff": 220},
+				 "cutoffs": [200, 220], "otherwise": ["blurred"], "recolour": null,
+				 "stain": {"rbc": "raw"}}
+				""");
+		Files.writeString(dir.resolve("tiles.csv"), """
+				col,row,x,y,status,ink,rbc,glass,white,normalised,colour_change,tissue,tissue_200,tissue_220,otherwise
+				0,0,0,0,kept,0,0,0.1,0.1,1.0,12.0,0.9,0.8,0.9,0.0
+				1,0,1000,0,kept,0,0,0.7,0.7,1.0,12.0,0.3,0.2,0.3,0.0
+				2,0,2000,0,too little tissue,0,0,0.8,0.8,1.0,12.0,0.2,0.1,0.2,0.0
+				3,0,3000,0,too little tissue,0,0,0.8,0.8,1.0,12.0,0.2,0.1,0.2,1.0
+				4,0,4000,0,blurred,0,0,0.5,0.5,1.0,12.0,0.5,0.4,0.5,1.0
+				5,0,5000,0,background: bright,,,,,,,,,,
+				""");
+		return new SlideReview(dir);
+	}
+
+	private static List<String> statuses(Decisions decisions, SlideReview review) {
+		return review.tiles.stream().map(decisions::status).toList();
+	}
+
+	@Test
+	void otherThresholds(@TempDir Path dir) throws IOException {
+		var low = "too little tissue";
+		var background = "background: bright";
+		try (var review = reviewWithThresholds(dir)) {
+			var decisions = new Decisions(review);
+			assertTrue(decisions.isConfig());
+			assertEquals(review.tiles.stream().map(ReviewTile::status).toList(), statuses(decisions, review));
+			decisions.setThresholds(0.15, 220);
+			// Lowering it doesn't bring back a tile that is blurred too
+			assertEquals(List.of("kept", "kept", "kept", "blurred", "blurred", background), statuses(decisions, review));
+			assertEquals(2, decisions.changed());
+			decisions.setThresholds(0.6, 220);
+			assertEquals(List.of("kept", low, low, low, low, background), statuses(decisions, review));
+			decisions.setThresholds(0.25, 200);
+			assertEquals(List.of("kept", low, low, low, "blurred", background), statuses(decisions, review));
+			assertEquals(1, decisions.counts().get("kept"));
+			decisions.setThresholds(0.25, 220);
+			assertEquals(0, decisions.changed());
+		}
+	}
+
+	@Test
+	void ownMarksChangeResultsOnlyInMine(@TempDir Path dir) throws IOException {
+		try (var review = reviewWithThresholds(dir)) {
+			var decisions = new Decisions(review);
+			decisions.setCorrected(review.tiles.get(0), 0.1);
+			decisions.setCorrected(review.tiles.get(4), 0.9);
+			assertEquals("kept", decisions.status(review.tiles.get(0)));
+			decisions.setMine(true);
+			assertEquals("too little tissue", decisions.status(review.tiles.get(0)));
+			assertEquals("kept", decisions.status(review.tiles.get(1)));
+			assertEquals("blurred", decisions.status(review.tiles.get(4)), "Blur is up to the rules");
+			decisions.setThresholds(0.05, 220);
+			assertEquals("kept", decisions.status(review.tiles.get(0)));
+			decisions.setThresholds(0.25, 220);
+			decisions.setCorrected(review.tiles.get(0), null);
+			assertEquals("kept", decisions.status(review.tiles.get(0)));
+		}
+	}
+
+	@Test
+	void recoloursLikeStamp() {
+		// What STAMP's SlideMacenko makes of the same pixels
+		var matrix = new double[][] {{0.96, 0.29, 0.32}, {-1.78, 2.09, 1.02}, {-0.14, 0.66, 0.39}};
+		int[] raw = {0xC878A0, 0x5A286E, 0xFAFAFA, 0xB41E28};
+		int[] expected = {0x923485, 0x2C0F3F, 0xFFFEF9, 0x390020};
+		for (int i = 0; i < raw.length; i++) {
+			int got = TileWindow.recolour(raw[i], matrix);
+			for (int shift = 0; shift <= 16; shift += 8)
+				assertEquals(expected[i] >> shift & 0xFF, got >> shift & 0xFF, 1);
+		}
+	}
+
+	@Test
+	void correctedTileChangesOnlyWhereTheMarksDo(@TempDir Path dir) throws IOException {
+		try (var review = reviewWithThresholds(dir)) {
+			var finalTile = new BufferedImage(224, 224, BufferedImage.TYPE_INT_RGB);
+			var raw = new BufferedImage(224, 224, BufferedImage.TYPE_INT_RGB);
+			for (int i = 0; i < 224 * 224; i++) {
+				finalTile.setRGB(i % 224, i / 224, 0x800080);
+				raw.setRGB(i % 224, i / 224, 0xC04040);
+			}
+			var rules = new BufferedImage(224, 224, BufferedImage.TYPE_BYTE_GRAY);
+			rules.getRaster().setSample(0, 0, 0, Corrections.MASKED);
+			rules.getRaster().setSample(1, 0, 0, Corrections.MASKED);
+			finalTile.setRGB(0, 0, 0xFFFFFF);
+			finalTile.setRGB(1, 0, 0xFFFFFF);
+			var marks = new BufferedImage(224, 224, BufferedImage.TYPE_BYTE_GRAY);
+			marks.getRaster().setSample(1, 0, 0, Corrections.MASKED);
+			marks.getRaster().setSample(2, 0, 0, Corrections.MASKED);
+			marks.getRaster().setSample(3, 0, 0, Corrections.BLOOD);
+			var out = TileWindow.corrected(review, review.tiles.get(0), finalTile, raw, rules, marks);
+			var row = new int[5];
+			for (int x = 0; x < 5; x++)
+				row[x] = out.getRGB(x, 0) & 0xFFFFFF;
+			assertArrayEquals(new int[] {0xC04040, 0xFFFFFF, 0xFFFFFF, 0xC04040, 0x800080}, row);
+		}
 	}
 
 	@Test

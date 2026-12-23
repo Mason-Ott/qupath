@@ -41,6 +41,12 @@ class SlideReview implements Closeable {
 	final List<String> warnings = new ArrayList<>();
 	final JsonObject filters;
 	final JsonObject stain;
+	/** Grey values from which a pixel can count as glass: tiles have a tissue_[cutoff] for each. Empty in older reviews. */
+	final List<Integer> cutoffs = new ArrayList<>();
+	/** Reasons to drop a tile with enough tissue. A tile's "otherwise" is a position in it, from 1, or 0 for none. */
+	final List<String> otherwise = new ArrayList<>();
+	/** Normalises the slide's optical densities (3 x 3), or null if that isn't known. */
+	final double[][] recolour;
 	/** Number of tiles per status, in the order they are listed. */
 	final Map<String, Integer> counts = new LinkedHashMap<>();
 	final List<ReviewTile> tiles;
@@ -67,6 +73,12 @@ class SlideReview implements Closeable {
 		rows = manifest.get("rows").getAsInt();
 		filters = manifest.getAsJsonObject("filters");
 		stain = manifest.getAsJsonObject("stain");
+		if (manifest.has("cutoffs"))
+			manifest.getAsJsonArray("cutoffs").forEach(c -> cutoffs.add(c.getAsInt()));
+		if (manifest.has("otherwise"))
+			manifest.getAsJsonArray("otherwise").forEach(r -> otherwise.add(r.getAsString()));
+		recolour = manifest.has("recolour") && manifest.get("recolour").isJsonArray()
+				? new Gson().fromJson(manifest.get("recolour"), double[][].class) : null;
 
 		grid = new ReviewTile[columns * rows];
 		tiles = readTiles(folder.resolve("tiles.csv"));

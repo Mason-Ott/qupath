@@ -7,6 +7,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -15,6 +17,7 @@ import org.slf4j.LoggerFactory;
 
 import javafx.application.Platform;
 import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.StringProperty;
 import javafx.event.EventHandler;
 import javafx.geometry.Insets;
@@ -27,6 +30,10 @@ import javafx.scene.control.ProgressBar;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Separator;
 import javafx.scene.control.Slider;
+import javafx.scene.control.TextInputControl;
+import javafx.scene.control.ToggleButton;
+import javafx.scene.control.ToggleGroup;
+import javafx.scene.control.Tooltip;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TitledPane;
 import javafx.scene.input.KeyCode;
@@ -91,6 +98,18 @@ class ReviewPane {
 	private boolean draggingCurtain;
 	private boolean installing;
 
+	/** Show the user's version (true) or the rules'. */
+	private final BooleanProperty mine = new SimpleBooleanProperty(true);
+	private final Label mineText = wrapped("");
+	private final Slider least = new Slider(0, 100, 0);
+	private final Slider cutoff = new Slider(180, 250, 220);
+	private final Label leastText = new Label();
+	private final Label cutoffText = new Label();
+	private final Label tried = wrapped("");
+	private final VBox thresholds = new VBox(6);
+	private final Map<String, Label> statusCounts = new HashMap<>();
+	private Decisions decisions;
+
 	private final Button check = new Button("Check random tiles");
 	private final Button score = new Button("Score the rules");
 	private final Label checked = wrapped("");
@@ -117,7 +136,7 @@ class ReviewPane {
 	ReviewPane(QuPathGUI qupath, Runnable showTab) {
 		this.qupath = qupath;
 		this.showTab = showTab;
-		window = new TileWindow(qupath.getStage(), new TileWindow.Owner() {
+		window = new TileWindow(qupath.getStage(), mine, new TileWindow.Owner() {
 			@Override
 			public void step(int direction) {
 				ReviewPane.this.step(direction);
@@ -125,9 +144,7 @@ class ReviewPane {
 
 			@Override
 			public void saved() {
-				describeCorrections();
-				if (overlay != null)
-					overlay.repaint();
+				marksSaved();
 			}
 
 			@Override
@@ -198,16 +215,19 @@ class ReviewPane {
 		next.setOnAction(e -> step(1));
 
 		controls.getChildren().setAll(
-				heading("Compare"), processed, outlines, curtain, fade, hold,
+				heading("Compare"), versions(), mineText, processed, outlines, curtain, fade, hold,
 				new Separator(),
 				heading("Tiles by result"), statusRows,
 				new Separator(),
+				thresholds,
 				heading("Only tiles with any of these"), changes,
 				new Separator(),
 				shown, new HBox(8, previous, next),
 				wrapped("Click a tile to see each step and correct it (with the Move tool)."),
 				new Separator(),
 				heading("Correct the rules"), checked, new HBox(8, check, score));
+		buildThresholds();
+		mine.addListener((v, o, n) -> versionChanged());
 		check.setOnAction(e -> toggleChecking());
 		score.setOnAction(e -> score());
 		content.setPadding(new Insets(10));
@@ -223,6 +243,139 @@ class ReviewPane {
 			load();
 		});
 		load();
+	}
+
+	private Node versions() {
+		var row = new HBox(8, versionToggle(mine), new Label("switch with X"));
+		row.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+		return row;
+	}
+
+	/** Two buttons to choose the rules' or the user's version. */
+	static Node versionToggle(BooleanProperty mine) {
+		var group = new ToggleGroup();
+		var rules = new ToggleButton("Rules");
+		var own = new ToggleButton("Mine");
+		rules.setTooltip(new Tooltip("What the current settings do"));
+		own.setTooltip(new Tooltip("The same, with your corrected marks"));
+		for (var button : List.of(rules, own)) {
+			button.setToggleGroup(group);
+			button.setFocusTraversable(false);
+		}
+		(mine.get() ? own : rules).setSelected(true);
+		group.selectedToggleProperty().addListener((v, o, n) -> {
+			if (n == null)
+				o.setSelected(true);
+			else
+				mine.set(n == own);
+		});
+		mine.addListener((v, o, n) -> (n ? own : rules).setSelected(true));
+		return new HBox(rules, own);
+	}
+
+	private void buildThresholds() {
+		cutoff.setMajorTickUnit(5);
+		cutoff.setMinorTickCount(0);
+		cutoff.setSnapToTicks(true);
+		least.valueProperty().addListener((v, o, n) -> thresholdsChanged());
+		cutoff.valueProperty().addListener((v, o, n) -> thresholdsChanged());
+		least.setTooltip(new Tooltip("In the config: min_tissue_after_masking"));
+		cutoff.setTooltip(new Tooltip("In the config: background_cutoff. A pixel at least this bright (0-255) is glass."));
+		var reset = new Button("Back to the config");
+		reset.setOnAction(e -> resetThresholds());
+		var note = wrapped("Background tiles that got no image stay dropped at any threshold.");
+		thresholds.getChildren().setAll(heading("Try other thresholds"), leastText, least, cutoffText, cutoff, tried,
+				reset, note, new Separator());
+		for (var node : List.of(cutoffText, cutoff, thresholds))
+			node.managedProperty().bind(node.visibleProperty());
+	}
+
+	private void resetThresholds() {
+		installing = true;
+		least.setValue(100 * decisions.configLeast());
+		cutoff.setValue(decisions.configCutoff());
+		installing = false;
+		thresholdsChanged();
+	}
+
+	private void thresholdsChanged() {
+		if (installing || decisions == null)
+			return;
+		// Whole percents and the review's own cutoffs, but exactly the config's when at or next to them
+		double share = Math.round(least.getValue()) / 100.0;
+		if (Math.abs(share - decisions.configLeast()) < 0.005)
+			share = decisions.configLeast();
+		int grey = overlay.review.cutoffs.stream()
+				.min(Comparator.comparingDouble(c -> Math.abs(c - cutoff.getValue()))).orElse(decisions.configCutoff());
+		decisions.setThresholds(share, grey);
+		leastText.setText(String.format("Least tissue to keep a tile: %.0f%%", 100 * share)
+				+ (share == decisions.configLeast() ? " (config)" : ""));
+		cutoffText.setText("Glass is brighter than: " + grey + (grey == decisions.configCutoff() ? " (config)" : ""));
+		decisionsChanged();
+	}
+
+	private void versionChanged() {
+		if (decisions == null)
+			return;
+		decisions.setMine(mine.get());
+		overlay.mine = mine.get();
+		decisionsChanged();
+	}
+
+	/** Show the tiles' results again, after something they depend on changed. */
+	private void decisionsChanged() {
+		var counts = decisions.counts();
+		statusCounts.forEach((status, label) -> label.setText(String.format("%,d", counts.getOrDefault(status, 0))));
+		int before = overlay.review.counts.getOrDefault(Corrections.KEPT, 0);
+		tried.setText(String.format("Kept: %,d (%,d in the review). Tiles with another result: %,d.",
+				counts.getOrDefault(Corrections.KEPT, 0), before, decisions.changed()));
+		int own = corrections == null ? 0 : corrections.count();
+		mineText.setText(own == 0 ? "No tiles corrected yet, so both are the same."
+				: mine.get() ? String.format("Tiles with your marks: %,d.", own) : "What the settings do, without your marks.");
+		window.setTried(decisions.isConfig() ? null : decisions);
+		filterChanged();
+	}
+
+	/** The marks of the selected tile were saved or removed. */
+	private void marksSaved() {
+		describeCorrections();
+		if (overlay == null || overlay.selected == null)
+			return;
+		try {
+			decisions.setCorrected(overlay.selected,
+					Decisions.readCorrected(overlay.review, corrections, overlay.selected));
+		} catch (IOException e) {
+			logger.warn("Could not read the marks of {}", overlay.selected.key(), e);
+		}
+		overlay.marksChanged(overlay.selected);
+		decisionsChanged();
+	}
+
+	/** Find out in the background what the marks made earlier change. */
+	private void readCorrected() {
+		if (corrections == null || corrections.count() == 0)
+			return;
+		var review = overlay.review;
+		var from = corrections;
+		var to = decisions;
+		Thread.ofPlatform().name("tile-review-marks").daemon().start(() -> {
+			var found = new HashMap<ReviewTile, Double>();
+			for (var tile : review.tiles) {
+				if (!from.hasMask(tile))
+					continue;
+				try {
+					found.put(tile, Decisions.readCorrected(review, from, tile));
+				} catch (IOException | RuntimeException e) {
+					logger.warn("Could not read the marks of {}", tile.key(), e);
+				}
+			}
+			Platform.runLater(() -> {
+				if (decisions != to)
+					return;
+				to.setCorrected(found);
+				decisionsChanged();
+			});
+		});
 	}
 
 	Node getNode() {
@@ -456,6 +609,10 @@ class ReviewPane {
 		check.setDisable(corrections == null);
 		overlay = new ReviewOverlay(viewer, review, filter);
 		overlay.corrections = corrections;
+		overlay.mine = mine.get();
+		decisions = new Decisions(review);
+		decisions.setMine(mine.get());
+		filter.decisions = decisions;
 		viewer.getCustomOverlayLayers().add(overlay);
 		viewer.getView().addEventFilter(MouseEvent.ANY, mouse);
 		qupath.getStage().addEventFilter(KeyEvent.ANY, keys);
@@ -468,7 +625,11 @@ class ReviewPane {
 		findStain.setVisible(review.warnings.stream().anyMatch(w -> w.contains("stain reference")));
 		controls.setVisible(true);
 		applyView();
-		filterChanged();
+		thresholds.setVisible(review.tiles.stream().anyMatch(ReviewTile::hasImage));
+		cutoff.setVisible(!review.cutoffs.isEmpty());
+		cutoffText.setVisible(!review.cutoffs.isEmpty());
+		resetThresholds();
+		readCorrected();
 		showTab.run();
 	}
 
@@ -574,6 +735,8 @@ class ReviewPane {
 		qupath.getStage().removeEventFilter(KeyEvent.ANY, keys);
 		overlay.close();
 		overlay = null;
+		decisions = null;
+		window.setTried(null);
 		draggingCurtain = false;
 	}
 
@@ -581,10 +744,18 @@ class ReviewPane {
 		installing = true;
 		filter.statuses.clear();
 		statusRows.getChildren().clear();
-		var names = review.counts.keySet().stream()
+		statusCounts.clear();
+		// Those that other thresholds or marks can give too
+		var possible = new LinkedHashSet<>(review.counts.keySet());
+		if (review.tiles.stream().anyMatch(ReviewTile::hasImage)) {
+			possible.add(Corrections.KEPT);
+			possible.add(Corrections.TOO_LITTLE);
+			possible.addAll(review.otherwise);
+		}
+		var names = possible.stream()
 				.sorted(Comparator.comparing((String s) -> !s.equals("kept"))
 						.thenComparing(s -> s.startsWith("background"))
-						.thenComparing(s -> -review.counts.get(s)))
+						.thenComparing(s -> -review.counts.getOrDefault(s, 0)))
 				.toList();
 		for (var status : names) {
 			var box = new CheckBox(status);
@@ -599,7 +770,9 @@ class ReviewPane {
 			var color = new Rectangle(12, 12, ColorToolsFX.getCachedColor(StatusColors.get(status).getRGB()));
 			var gap = new Region();
 			HBox.setHgrow(gap, Priority.ALWAYS);
-			var row = new HBox(8, color, box, gap, new Label(String.format("%,d", review.counts.get(status))));
+			var count = new Label();
+			statusCounts.put(status, count);
+			var row = new HBox(8, color, box, gap, count);
 			row.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
 			statusRows.getChildren().add(row);
 		}
@@ -612,7 +785,7 @@ class ReviewPane {
 		var tiles = overlay.review.tiles;
 		// Counted among the ticked results, so the number is what ticking the box would show
 		changeBoxes.forEach((change, box) -> box.setText(String.format("%s: %,d", change.label,
-				tiles.stream().filter(t -> filter.statuses.contains(t.status()) && change.in(t)).count())));
+				tiles.stream().filter(t -> filter.statuses.contains(decisions.status(t)) && change.in(t)).count())));
 		shown.setText(String.format("%,d of %,d tiles shown", tiles.stream().filter(filter::shows).count(), tiles.size()));
 		overlay.repaint();
 	}
@@ -635,6 +808,13 @@ class ReviewPane {
 	}
 
 	private void handleKey(KeyEvent e) {
+		if (e.getCode() == KeyCode.X && e.getEventType() == KeyEvent.KEY_PRESSED && overlay != null
+				&& !(e.getTarget() instanceof TextInputControl)
+				&& !e.isShortcutDown() && !e.isAltDown() && !e.isShiftDown()) {
+			mine.set(!mine.get());
+			e.consume();
+			return;
+		}
 		if (e.getCode() != KeyCode.BACK_QUOTE)
 			return;
 		if (e.getEventType() == KeyEvent.KEY_PRESSED)

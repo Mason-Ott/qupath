@@ -14,9 +14,11 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -57,6 +59,8 @@ class ReviewOverlay extends AbstractOverlay {
 	ReviewTile selected;
 	/** Marks the corrected tiles. May be null. */
 	Corrections corrections;
+	/** Show the corrected tiles as the user's marks would make them. */
+	boolean mine;
 
 	private final ExecutorService pool = Executors.newFixedThreadPool(4,
 			ThreadTools.createThreadFactory("tile-review-", true));
@@ -67,6 +71,10 @@ class ReviewOverlay extends AbstractOverlay {
 					return size() > CACHE_TILES;
 				}
 			});
+	/** The corrected tiles, as the user's marks would make them. */
+	private final Map<String, BufferedImage> own = new ConcurrentHashMap<>();
+	/** Increased when marks change, so that a picture made from older ones isn't kept. */
+	private final AtomicInteger ownVersion = new AtomicInteger();
 	private final Set<ReviewTile> requested = Collections.synchronizedSet(new HashSet<>());
 	private final AtomicBoolean repaintQueued = new AtomicBoolean();
 	/** What the last painting covered; requests for tiles that have since scrolled away are skipped. */
@@ -81,6 +89,13 @@ class ReviewOverlay extends AbstractOverlay {
 
 	void repaint() {
 		viewer.repaint();
+	}
+
+	/** The user's marks on a tile changed. */
+	void marksChanged(ReviewTile tile) {
+		ownVersion.incrementAndGet();
+		own.remove(tile.key());
+		repaint();
 	}
 
 	void close() {
@@ -166,17 +181,42 @@ class ReviewOverlay extends AbstractOverlay {
 				var tile = review.tileAt((col + 0.5) * s, (row + 0.5) * s);
 				if (tile == null || !tile.hasImage() || !filter.shows(tile) || !g.hitClip(tile.x(), tile.y(), s, s))
 					continue;
-				var img = detail ? cache.get(tile) : null;
+				boolean isOwn = mine && corrections != null && corrections.hasMask(tile);
+				var img = isOwn ? own.get(tile.key()) : detail ? cache.get(tile) : null;
+				if (isOwn && img == null)
+					requestOwn(tile);
 				if (img != null) {
 					g.drawImage(img, tile.x(), tile.y(), s, s, null);
 				} else {
 					g.drawImage(review.overview, tile.x(), tile.y(), tile.x() + s, tile.y() + s,
 							col * o, row * o, (col + 1) * o, (row + 1) * o, null);
-					if (detail)
+					if (detail && !isOwn)
 						request(tile);
 				}
 			}
 		}
+	}
+
+	/** Make the picture of a corrected tile. */
+	private void requestOwn(ReviewTile tile) {
+		if (pool.isShutdown() || !requested.add(tile))
+			return;
+		int version = ownVersion.get();
+		pool.execute(() -> {
+			try {
+				var img = TileWindow.readCorrected(review, viewer.getServer(), tile, corrections);
+				if (version == ownVersion.get())
+					own.put(tile.key(), img != null ? img : review.readFinal(tile));
+			} catch (IOException | RuntimeException e) {
+				if (!pool.isShutdown())
+					logger.warn("Could not show the corrected tile {}", tile.key(), e);
+				// Not tried again until its marks change
+				own.put(tile.key(), new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB));
+			} finally {
+				requested.remove(tile);
+				Platform.runLater(this::repaint);
+			}
+		});
 	}
 
 	/** The viewer clips to its own size, so the clip is what gives the width of the screen here. */
@@ -196,7 +236,7 @@ class ReviewOverlay extends AbstractOverlay {
 				var tile = review.tileAt((col + 0.5) * s, (row + 0.5) * s);
 				if (tile == null || !filter.shows(tile))
 					continue;
-				var color = StatusColors.get(tile.status());
+				var color = StatusColors.get(filter.decisions.status(tile));
 				if (fill) {
 					g.setColor(new Color(color.getRed(), color.getGreen(), color.getBlue(), 110));
 					g.fillRect(tile.x(), tile.y(), s, s);
@@ -253,7 +293,7 @@ class ReviewOverlay extends AbstractOverlay {
 	@Override
 	public String getLocationString(ImageData<BufferedImage> imageData, double x, double y, int z, int t) {
 		var tile = review.tileAt(x, y);
-		return tile == null || !filter.shows(tile) ? null : tile.status();
+		return tile == null || !filter.shows(tile) ? null : filter.decisions.status(tile);
 	}
 
 }
