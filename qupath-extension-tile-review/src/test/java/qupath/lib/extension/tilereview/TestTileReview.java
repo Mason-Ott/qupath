@@ -102,4 +102,21 @@ class TestTileReview {
 		}
 	}
 
+	@Test
+	void tagChangesWithCodeAndConfig(@TempDir Path stamp) throws IOException {
+		var code = Files.createDirectories(stamp.resolve("src/stamp/preprocessing")).resolve("a.py");
+		Files.createDirectories(stamp.resolve("scripts"));
+		Files.writeString(stamp.resolve("scripts/export_tile_review.py"), "");
+		var config = Files.writeString(stamp.resolve("c.yaml"), "a: 1");
+		Files.writeString(code, "x = 1");
+		var setup = new StampRunner.Setup(stamp, config, null);
+		var tag = setup.tag();
+		assertEquals(tag, setup.tag());
+		Files.writeString(config, "a: 2");
+		var changedConfig = setup.tag();
+		assertFalse(tag.equals(changedConfig));
+		Files.writeString(code, "x = 2");
+		assertFalse(changedConfig.equals(setup.tag()));
+	}
+
 }

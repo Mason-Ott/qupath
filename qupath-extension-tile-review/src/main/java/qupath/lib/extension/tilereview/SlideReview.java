@@ -35,6 +35,10 @@ class SlideReview implements Closeable {
 	final int tilePx;
 	final int columns;
 	final int rows;
+	/** Identifies the code and settings the review was made with. Empty if it was made by hand. */
+	final String tag;
+	/** How the review differs from a real run, for the user to read. */
+	final List<String> warnings = new ArrayList<>();
 	final JsonObject filters;
 	final JsonObject stain;
 	/** Number of tiles per status, in the order they are listed. */
@@ -53,6 +57,9 @@ class SlideReview implements Closeable {
 		if (format != FORMAT)
 			throw new IOException("Review format " + format + " is not supported (expected " + FORMAT + ")");
 		slide = manifest.get("slide").getAsString();
+		tag = manifest.has("tag") ? manifest.get("tag").getAsString() : "";
+		if (manifest.has("warnings"))
+			manifest.getAsJsonArray("warnings").forEach(w -> warnings.add(w.getAsString()));
 		width = manifest.get("width").getAsInt();
 		height = manifest.get("height").getAsInt();
 		tilePx = manifest.get("tile_px").getAsInt();

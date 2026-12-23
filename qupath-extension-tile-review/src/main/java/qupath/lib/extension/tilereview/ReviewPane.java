@@ -1,7 +1,6 @@
 package qupath.lib.extension.tilereview;
 
 import java.awt.image.BufferedImage;
-import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -13,6 +12,8 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javafx.application.Platform;
+import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.StringProperty;
 import javafx.event.EventHandler;
 import javafx.geometry.Insets;
@@ -20,9 +21,11 @@ import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.ProgressBar;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Separator;
 import javafx.scene.control.Slider;
+import javafx.scene.control.TitledPane;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
@@ -32,6 +35,7 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 import javafx.scene.shape.Rectangle;
+import qupath.fx.dialogs.Dialogs;
 import qupath.fx.dialogs.FileChoosers;
 import qupath.lib.common.GeneralTools;
 import qupath.lib.gui.QuPathGUI;
@@ -51,11 +55,22 @@ class ReviewPane {
 	private static final double CURTAIN_GRAB_PX = 8;
 
 	private final StringProperty folder = PathPrefs.createPersistentPreference("tileReviewFolder", "");
+	private final StringProperty stampFolder = PathPrefs.createPersistentPreference("tileReviewStamp", "");
+	private final StringProperty config = PathPrefs.createPersistentPreference("tileReviewConfig", "");
+	private final StringProperty stainReference = PathPrefs.createPersistentPreference("tileReviewStain", "");
+	private final BooleanProperty automatic = PathPrefs.createPersistentPreference("tileReviewAutomatic", true);
 
 	private final QuPathGUI qupath;
 	private final VBox content = new VBox(8);
 	private final ScrollPane root = new ScrollPane(content);
+	private final Runnable showTab;
 	private final Label message = new Label();
+	private final Label progress = new Label();
+	private final VBox running = new VBox(6);
+	private final Button makeNow = new Button("Make the review");
+	private final Button findStamp = new Button("Find the STAMP folder...");
+	private final Button findStain = new Button("Choose the stain reference image...");
+	private final VBox settingsText = new VBox(4);
 	private final VBox controls = new VBox(8);
 	private final VBox statusRows = new VBox(4);
 	private final Label shown = new Label();
@@ -71,20 +86,39 @@ class ReviewPane {
 	private boolean draggingCurtain;
 	private boolean installing;
 
+	private StampRunner job;
+	private Path jobSlide;
+
 	private QuPathViewer viewer;
 	private ReviewOverlay overlay;
 
 	private final EventHandler<MouseEvent> mouse = this::handleMouse;
 	private final EventHandler<KeyEvent> keys = this::handleKey;
 
-	ReviewPane(QuPathGUI qupath) {
+	/**
+	 * @param showTab brings the tab with this pane to the front
+	 */
+	ReviewPane(QuPathGUI qupath, Runnable showTab) {
 		this.qupath = qupath;
+		this.showTab = showTab;
 		window = new TileWindow(qupath.getStage(), this::step, () -> select(null));
 
-		var choose = new Button("Review folder...");
-		choose.setOnAction(e -> chooseFolder());
-		var reload = new Button("Reload");
-		reload.setOnAction(e -> load());
+		var open = new Button("Open slide...");
+		open.setOnAction(e -> openSlide());
+		var redo = new Button("Redo");
+		redo.setOnAction(e -> make());
+		makeNow.setOnAction(e -> make());
+		findStamp.setOnAction(e -> chooseStamp());
+		findStain.setOnAction(e -> chooseStain());
+		var cancel = new Button("Cancel");
+		cancel.setOnAction(e -> {
+			stopJob();
+			show("Cancelled.", makeNow);
+		});
+		var bar = new ProgressBar(ProgressBar.INDETERMINATE_PROGRESS);
+		bar.setMaxWidth(Double.MAX_VALUE);
+		progress.setWrapText(true);
+		running.getChildren().setAll(progress, bar, cancel);
 		message.setWrapText(true);
 
 		processed.setSelected(true);
@@ -128,24 +162,22 @@ class ReviewPane {
 				shown, new HBox(8, previous, next),
 				wrapped("Click a tile to see each step (with the Move tool)."));
 		content.setPadding(new Insets(10));
-		content.getChildren().setAll(new HBox(8, choose, reload), message, controls);
+		content.getChildren().setAll(new HBox(8, open, redo), message, findStamp, findStain, makeNow, running,
+				controls, settings());
+		for (var node : content.getChildren())
+			node.managedProperty().bind(node.visibleProperty());
 		root.setFitToWidth(true);
 
 		qupath.viewerProperty().addListener((v, o, n) -> load());
-		qupath.imageDataProperty().addListener((v, o, n) -> load());
+		qupath.imageDataProperty().addListener((v, o, n) -> {
+			skipImageTypeQuestion(n);
+			load();
+		});
 		load();
 	}
 
 	Node getNode() {
 		return root;
-	}
-
-	TileWindow getWindow() {
-		return window;
-	}
-
-	StringProperty folderProperty() {
-		return folder;
 	}
 
 	private static Label heading(String text) {
@@ -160,9 +192,98 @@ class ReviewPane {
 		return label;
 	}
 
+	private TitledPane settings() {
+		var auto = new CheckBox("Make missing reviews when a slide is opened");
+		auto.setWrapText(true);
+		auto.selectedProperty().bindBidirectional(automatic);
+		var stamp = new Button("STAMP folder...");
+		stamp.setOnAction(e -> chooseStamp());
+		var file = new Button("Config...");
+		file.setOnAction(e -> chooseConfig());
+		var stain = new Button("Stain reference...");
+		stain.setOnAction(e -> chooseStain());
+		var reviews = new Button("Reviews folder...");
+		reviews.setOnAction(e -> chooseFolder());
+		var pane = new TitledPane("Settings", new VBox(8, auto, settingsText,
+				new HBox(8, stamp, file), new HBox(8, stain, reviews)));
+		pane.setExpanded(false);
+		pane.expandedProperty().addListener((v, o, n) -> describeSettings());
+		return pane;
+	}
+
+	private void describeSettings() {
+		var setup = setup();
+		settingsText.getChildren().setAll(
+				wrapped("STAMP: " + (setup == null ? "not found" : setup.stamp())),
+				wrapped("Config: " + (setup == null ? "-" : setup.config())),
+				wrapped("Stain reference: " + (setup == null || setup.stainReference() == null
+						? "from the config" : setup.stainReference())),
+				wrapped("Reviews: " + reviewsFolder()));
+	}
+
+	private Path reviewsFolder() {
+		return folder.get().isBlank() ? Path.of(System.getProperty("user.home"), "tile-reviews") : Path.of(folder.get());
+	}
+
+	/** What to run, or null if STAMP isn't found. */
+	private StampRunner.Setup setup() {
+		var stamp = stampFolder.get().isBlank() ? null : Path.of(stampFolder.get());
+		if (stamp == null || !StampRunner.isStamp(stamp))
+			stamp = StampRunner.findStamp();
+		if (stamp == null)
+			return null;
+		return new StampRunner.Setup(stamp,
+				isFile(config.get()) ? Path.of(config.get()) : StampRunner.defaultConfig(stamp),
+				isFile(stainReference.get()) ? Path.of(stainReference.get()) : null);
+	}
+
+	private static boolean isFile(String path) {
+		return !path.isBlank() && Files.isRegularFile(Path.of(path));
+	}
+
+	private void openSlide() {
+		try {
+			qupath.openImage(qupath.getViewer(), null, true, false);
+		} catch (IOException e) {
+			logger.error("Could not open the slide", e);
+			show("Could not open the slide: " + e.getMessage());
+		}
+	}
+
+	private void chooseStamp() {
+		var chosen = FileChoosers.promptForDirectory(qupath.getStage(), "STAMP repository", null);
+		if (chosen == null)
+			return;
+		if (!StampRunner.isStamp(chosen.toPath())) {
+			Dialogs.showErrorMessage("Tile review", chosen + " has no scripts/export_tile_review.py and .venv. "
+					+ "Pull the latest STAMP, and install it with uv sync.");
+			return;
+		}
+		stampFolder.set(chosen.toString());
+		settingsChanged();
+	}
+
+	private void chooseConfig() {
+		var chosen = FileChoosers.promptForFile(qupath.getStage(), "Preprocessing config",
+				FileChoosers.createExtensionFilter("YAML", "*.yaml", "*.yml"));
+		if (chosen != null) {
+			config.set(chosen.toString());
+			settingsChanged();
+		}
+	}
+
+	private void chooseStain() {
+		var chosen = FileChoosers.promptForFile(qupath.getStage(), "Stain reference image",
+				FileChoosers.createExtensionFilter("Images", "*.png", "*.jpg", "*.jpeg", "*.tif", "*.tiff"));
+		if (chosen != null) {
+			stainReference.set(chosen.toString());
+			settingsChanged();
+		}
+	}
+
 	private void chooseFolder() {
-		var current = new File(folder.get());
-		var chosen = FileChoosers.promptForDirectory(qupath.getStage(), "Folder written by export_tile_review.py",
+		var current = reviewsFolder().toFile();
+		var chosen = FileChoosers.promptForDirectory(qupath.getStage(), "Folder with the reviews",
 				current.isDirectory() ? current : null);
 		if (chosen == null)
 			return;
@@ -171,30 +292,72 @@ class ReviewPane {
 		if (Files.exists(path.resolve("manifest.json")) && path.getParent() != null)
 			path = path.getParent();
 		folder.set(path.toString());
+		settingsChanged();
+	}
+
+	private void settingsChanged() {
+		describeSettings();
+		stopJob();
 		load();
 	}
 
-	/** Show the review of the current image, if there is one. */
-	void load() {
-		unload();
-		viewer = qupath.getViewer();
-		ImageData<BufferedImage> imageData = viewer == null ? null : viewer.getImageData();
-		if (imageData == null) {
-			show("Open a slide to review it.");
+	/**
+	 * QuPath asks for the type of every new image, which this workflow doesn't need. Any colour slide opened
+	 * without a type is set to H&E, unless making reviews automatically is off.
+	 */
+	private void skipImageTypeQuestion(ImageData<BufferedImage> imageData) {
+		if (imageData == null || !automatic.get() || imageData.getImageType() != ImageData.ImageType.UNSET
+				|| !imageData.getServer().isRGB())
 			return;
-		}
-		if (folder.get().isBlank()) {
-			show("Choose the folder that export_tile_review.py wrote.");
-			return;
-		}
-		var server = imageData.getServer();
-		var uris = server.getURIs();
-		var file = uris.isEmpty() ? null : GeneralTools.toPath(uris.iterator().next());
-		var name = file == null ? server.getMetadata().getName() : file.getFileName().toString();
+		boolean changed = imageData.isChanged();
+		imageData.setImageType(ImageData.ImageType.BRIGHTFIELD_H_E);
+		// Not something the user did, so don't ask to save it
+		imageData.setChanged(changed);
+	}
+
+	/** The file of the image in the viewer, or null if it isn't a local file. */
+	private Path currentSlide() {
+		var current = qupath.getViewer();
+		if (current == null || current.getImageData() == null)
+			return null;
+		var uris = current.getImageData().getServer().getURIs();
+		return uris.isEmpty() ? null : GeneralTools.toPath(uris.iterator().next());
+	}
+
+	private static String nameWithoutExtension(Path file) {
+		var name = file.getFileName().toString();
 		int dot = name.lastIndexOf('.');
-		var path = Path.of(folder.get(), dot > 0 ? name.substring(0, dot) : name);
+		return dot > 0 ? name.substring(0, dot) : name;
+	}
+
+	/** Show the review of the current image. If there is none, or it is out of date, make it. */
+	void load() {
+		load(automatic.get());
+	}
+
+	/** @param make whether to make a review that is missing or out of date; false right after making one */
+	private void load(boolean make) {
+		unload();
+		var slide = currentSlide();
+		if (job != null && !jobSlide.equals(slide))
+			stopJob();
+		viewer = qupath.getViewer();
+		if (viewer == null || viewer.getImageData() == null) {
+			show("Open a slide, or drag one into the window. Its review is made and shown by itself.");
+			return;
+		}
+		if (slide == null) {
+			show("Only slides on this computer can be reviewed.");
+			return;
+		}
+		if (job != null) {
+			show("");
+			return;
+		}
+		var server = viewer.getImageData().getServer();
+		var path = reviewsFolder().resolve(nameWithoutExtension(slide));
 		if (!Files.exists(path.resolve("manifest.json"))) {
-			show("No review of " + name + " in " + folder.get() + ".");
+			missing("This slide has no review yet.", make);
 			return;
 		}
 		SlideReview review;
@@ -202,13 +365,19 @@ class ReviewPane {
 			review = new SlideReview(path);
 		} catch (IOException | RuntimeException e) {
 			logger.error("Could not read {}", path, e);
-			show("Could not read " + path + ": " + e.getMessage());
+			show("Could not read " + path + ": " + e.getMessage(), makeNow);
 			return;
 		}
-		if (review.width != server.getWidth() || review.height != server.getHeight()) {
-			show("The review is of a " + review.width + " x " + review.height + " image, but this one is "
-					+ server.getWidth() + " x " + server.getHeight() + ", so the tiles would not line up.");
+		if (review.width != server.getWidth() || review.height != server.getHeight()
+				|| !review.slide.equals(slide.getFileName().toString())) {
 			closeQuietly(review);
+			missing("The review in " + path + " does not match this slide: it is of " + review.slide + ", "
+					+ review.width + " x " + review.height + ".", make);
+			return;
+		}
+		if (make && isOutOfDate(review)) {
+			closeQuietly(review);
+			make();
 			return;
 		}
 		overlay = new ReviewOverlay(viewer, review, filter);
@@ -216,11 +385,82 @@ class ReviewPane {
 		viewer.getView().addEventFilter(MouseEvent.ANY, mouse);
 		qupath.getStage().addEventFilter(KeyEvent.ANY, keys);
 		fillStatuses(review);
-		message.setText("");
-		message.setManaged(false);
+		show(String.join("\n", review.warnings));
+		findStain.setVisible(review.warnings.stream().anyMatch(w -> w.contains("stain reference")));
 		controls.setVisible(true);
 		applyView();
 		filterChanged();
+		showTab.run();
+	}
+
+	/** Reviews made by hand have no tag, and are left as they are. */
+	private boolean isOutOfDate(SlideReview review) {
+		var setup = setup();
+		if (review.tag.isEmpty() || setup == null)
+			return false;
+		try {
+			return !review.tag.equals(setup.tag());
+		} catch (IOException e) {
+			logger.warn("Could not check if the review is out of date", e);
+			return false;
+		}
+	}
+
+	private void missing(String text, boolean make) {
+		if (make)
+			make();
+		else
+			show(text, makeNow);
+	}
+
+	/** Make the review of the current slide in the background, then show it. */
+	private void make() {
+		var slide = currentSlide();
+		if (slide == null)
+			return;
+		stopJob();
+		unload();
+		showTab.run();
+		var setup = setup();
+		if (setup == null) {
+			show("STAMP was not found on this computer. It makes the review.", findStamp);
+			return;
+		}
+		var runner = new StampRunner();
+		job = runner;
+		jobSlide = slide;
+		progress.setText("Starting STAMP");
+		show("");
+		var outDir = reviewsFolder();
+		Thread.ofPlatform().name("tile-review-stamp").daemon().start(() -> {
+			String error;
+			try {
+				Files.createDirectories(outDir);
+				error = runner.run(setup, slide, outDir, setup.tag(), text -> Platform.runLater(() -> {
+					if (job == runner)
+						progress.setText(text);
+				}));
+			} catch (IOException | RuntimeException e) {
+				logger.error("Could not make the review of {}", slide, e);
+				error = e.toString();
+			}
+			var problem = error;
+			Platform.runLater(() -> {
+				if (job != runner)
+					return;
+				job = null;
+				if (problem == null)
+					load(false);
+				else
+					show("STAMP could not process this slide:\n" + problem, makeNow);
+			});
+		});
+	}
+
+	private void stopJob() {
+		if (job != null)
+			job.cancel();
+		job = null;
 	}
 
 	private static void closeQuietly(SlideReview review) {
@@ -231,9 +471,13 @@ class ReviewPane {
 		}
 	}
 
-	private void show(String text) {
+	/** Show a message and the buttons that help with it, instead of the controls. */
+	private void show(String text, Button... buttons) {
 		message.setText(text);
-		message.setManaged(true);
+		message.setVisible(!text.isEmpty());
+		for (var button : List.of(makeNow, findStamp, findStain))
+			button.setVisible(List.of(buttons).contains(button));
+		running.setVisible(job != null);
 		controls.setVisible(false);
 	}
 

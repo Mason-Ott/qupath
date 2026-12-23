@@ -2,15 +2,21 @@
 
 Compares a raw slide with what STAMP preprocessing made of it, tile by tile.
 
-1. In the STAMP repository, export the slides with the config of the run:
+Start QuPath with `./gradlew run` and drag a slide into the window. That is all: the **Tile review** tab
+finds the slide's review, or runs STAMP in the background to make it and then shows it. This needs no GPU.
+A review is made again when the preprocessing code or the config has changed since.
 
-   ```
-   python scripts/export_tile_review.py --config cfg.yaml --out-dir review/ --all
-   ```
+It looks for the STAMP repository (installed with `uv sync`) in and next to your home folder and QuPath's
+folder, and uses its `docs/tile-quality-config.yaml`. Under **Settings** you can choose another STAMP folder,
+config, stain reference image, or place for the reviews (`~/tile-reviews`), or stop reviews being made by
+themselves. If the config's stain reference isn't on this computer, the tiles are shown without stain
+normalisation, with a button to choose the image.
 
-   This needs no GPU. It writes one folder per slide.
-2. Start QuPath with `./gradlew run`, open the slide, and choose `review/` in the **Tile review** tab.
-   QuPath remembers the folder, and finds the review of each slide you open by its file name.
+Colour slides without an image type are set to H&E, so QuPath doesn't ask. To prepare many slides at once:
+
+```
+python scripts/export_tile_review.py --config cfg.yaml --out-dir ~/tile-reviews --all
+```
 
 **Compare** the processed tiles with the slide below them: drag the curtain, fade them, or hold the
 button (or the `` ` `` key) to see the raw slide. **Tiles by result** has a count per result, and hides or

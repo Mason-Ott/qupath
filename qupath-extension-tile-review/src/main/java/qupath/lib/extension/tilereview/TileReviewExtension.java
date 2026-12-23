@@ -12,9 +12,11 @@ public class TileReviewExtension implements QuPathExtension {
 
 	@Override
 	public void installExtension(QuPathGUI qupath) {
-		var tab = new Tab("Tile review", new ReviewPane(qupath).getNode());
+		var tab = new Tab("Tile review");
 		tab.setClosable(false);
-		qupath.getAnalysisTabPane().getTabs().add(tab);
+		var tabs = qupath.getAnalysisTabPane();
+		tabs.getTabs().add(tab);
+		tab.setContent(new ReviewPane(qupath, () -> tabs.getSelectionModel().select(tab)).getNode());
 	}
 
 	@Override

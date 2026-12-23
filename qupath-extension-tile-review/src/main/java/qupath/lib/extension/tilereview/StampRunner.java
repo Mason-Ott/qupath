@@ -1,0 +1,155 @@
+package qupath.lib.extension.tilereview;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import qupath.lib.common.GeneralTools;
+
+/**
+ * Runs STAMP's export_tile_review.py for one slide in the background.
+ */
+class StampRunner {
+
+	private static final Logger logger = LoggerFactory.getLogger(StampRunner.class);
+
+	private static final String SCRIPT = "scripts/export_tile_review.py";
+	private static final String DEFAULT_CONFIG = "docs/tile-quality-config.yaml";
+
+	/**
+	 * What to run.
+	 *
+	 * @param stamp the STAMP repository
+	 * @param config the preprocessing config
+	 * @param stainReference image to use instead of the config's stain reference, or null
+	 */
+	record Setup(Path stamp, Path config, Path stainReference) {
+
+		/**
+		 * Changes with anything that can change a review: the preprocessing code, the config and the stain
+		 * reference. A review with another tag is out of date.
+		 */
+		String tag() throws IOException {
+			var files = new ArrayList<Path>();
+			try (Stream<Path> code = Files.walk(stamp.resolve("src/stamp/preprocessing"))) {
+				code.filter(p -> p.toString().endsWith(".py")).sorted().forEach(files::add);
+			}
+			files.add(stamp.resolve(SCRIPT));
+			files.add(config);
+			if (stainReference != null)
+				files.add(stainReference);
+			try {
+				var digest = MessageDigest.getInstance("SHA-256");
+				for (var file : files) {
+					digest.update(file.getFileName().toString().getBytes(StandardCharsets.UTF_8));
+					digest.update(Files.readAllBytes(file));
+				}
+				return HexFormat.of().formatHex(digest.digest(), 0, 8);
+			} catch (NoSuchAlgorithmException e) {
+				throw new IllegalStateException(e);
+			}
+		}
+	}
+
+	private Process process;
+	private volatile boolean cancelled;
+
+	static boolean isStamp(Path folder) {
+		return Files.isRegularFile(folder.resolve(SCRIPT)) && Files.isRegularFile(python(folder));
+	}
+
+	private static Path python(Path stamp) {
+		return stamp.resolve(GeneralTools.isWindows() ? ".venv/Scripts/python.exe" : ".venv/bin/python");
+	}
+
+	/** STAMP in one of the likely places: in or next to the home folder's or QuPath's folders. Null if not there. */
+	static Path findStamp() {
+		var candidates = new ArrayList<Path>();
+		for (var start : List.of(Path.of(System.getProperty("user.home")), Path.of("").toAbsolutePath())) {
+			candidates.add(start.resolve("STAMP"));
+			candidates.add(start.resolveSibling("STAMP"));
+			var children = start.toFile().listFiles(File::isDirectory);
+			if (children != null)
+				Stream.of(children).sorted().forEach(c -> candidates.add(c.toPath().resolve("STAMP")));
+		}
+		return candidates.stream().filter(StampRunner::isStamp).findFirst().orElse(null);
+	}
+
+	static Path defaultConfig(Path stamp) {
+		return stamp.resolve(DEFAULT_CONFIG);
+	}
+
+	/**
+	 * Make the review of a slide. Returns when it is finished.
+	 *
+	 * @param progress gets a short text now and then, on this thread
+	 * @return null if it worked or was cancelled, otherwise what went wrong
+	 */
+	String run(Setup setup, Path slide, Path outDir, String tag, Consumer<String> progress) throws IOException {
+		var command = new ArrayList<>(List.of(python(setup.stamp()).toString(), "-u",
+				setup.stamp().resolve(SCRIPT).toString(), "--config", setup.config().toString(),
+				"--out-dir", outDir.toString(), "--tag", tag));
+		if (setup.stainReference() != null)
+			command.addAll(List.of("--stain-reference", setup.stainReference().toString()));
+		command.add(slide.toString());
+		logger.info("Running {}", String.join(" ", command));
+		synchronized (this) {
+			if (cancelled)
+				return null;
+			process = new ProcessBuilder(command).directory(setup.stamp().toFile()).redirectErrorStream(true).start();
+		}
+		var last = new ArrayDeque<String>();
+		try (var reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+			String line;
+			while ((line = reader.readLine()) != null) {
+				logger.debug(line);
+				if (line.startsWith("Finding ") || line.startsWith("Processed "))
+					progress.accept(line);
+				if (!line.isBlank())
+					last.add(line);
+				if (last.size() > 6)
+					last.remove();
+			}
+		} catch (IOException e) {
+			// Stopping the process closes the stream
+			if (!cancelled)
+				throw e;
+		}
+		try {
+			int exit = process.waitFor();
+			return exit == 0 || cancelled ? null : String.join("\n", last);
+		} catch (InterruptedException e) {
+			cancel();
+			Thread.currentThread().interrupt();
+			return null;
+		}
+	}
+
+	synchronized void cancel() {
+		cancelled = true;
+		if (process != null) {
+			process.descendants().forEach(ProcessHandle::destroy);
+			process.destroy();
+		}
+	}
+
+	boolean isCancelled() {
+		return cancelled;
+	}
+
+}
