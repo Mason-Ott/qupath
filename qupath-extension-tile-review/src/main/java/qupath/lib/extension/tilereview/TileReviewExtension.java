@@ -16,7 +16,12 @@ public class TileReviewExtension implements QuPathExtension {
 		tab.setClosable(false);
 		var tabs = qupath.getAnalysisTabPane();
 		tabs.getTabs().add(tab);
-		tab.setContent(new ReviewPane(qupath, () -> tabs.getSelectionModel().select(tab)).getNode());
+		var compare = new SlideCompare(qupath);
+		tab.setContent(new ReviewPane(qupath, compare, () -> tabs.getSelectionModel().select(tab)).getNode());
+		var compareTab = new Tab("Compare slides", compare.getNode());
+		compareTab.setClosable(false);
+		tabs.getTabs().add(compareTab);
+		compare.setShowTab(() -> tabs.getSelectionModel().select(compareTab));
 	}
 
 	@Override
