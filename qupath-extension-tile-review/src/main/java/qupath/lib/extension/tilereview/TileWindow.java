@@ -82,9 +82,9 @@ class TileWindow {
 		WAND, PEN, ERASE
 	}
 
-	/** The pictures below the large one. The first is the one to draw on. */
+	/** The pictures below the large one. FILTERING, with what the rules or the user marked, is the one to draw on. */
 	private enum Step {
-		MASK("Tile and marks"), FOUND("Rules, with glass"), MASKED("After masking"), FINAL("Final"),
+		RAW("Raw"), FILTERING("Filtering"), MASKED("After masking"), FINAL("Final"),
 		CHANGE("Colour change");
 
 		private final String label;
@@ -153,7 +153,7 @@ class TileWindow {
 	private Loaded loaded;
 	/** True while the rules' decision is hidden. */
 	private boolean blind;
-	private Step shown = Step.MASK;
+	private Step shown = Step.FILTERING;
 	private boolean showRaw;
 	private boolean drawing;
 	private final ArrayDeque<BufferedImage> undo = new ArrayDeque<>();
@@ -273,8 +273,8 @@ class TileWindow {
 				o.setSelected(true);
 				return;
 			}
-			if (shown != Step.MASK)
-				show(Step.MASK);
+			if (shown != Step.FILTERING)
+				show(Step.FILTERING);
 			updateSize();
 		});
 		for (var slider : List.of(brush, wand)) {
@@ -403,7 +403,7 @@ class TileWindow {
 		this.review = review;
 		this.corrections = corrections;
 		this.blind = blind;
-		shown = Step.MASK;
+		shown = Step.FILTERING;
 		title.setText(blind ? "Random check" : "Column " + tile.col() + ", row " + tile.row());
 		describe();
 		if (!stage.isShowing())
@@ -504,8 +504,8 @@ class TileWindow {
 		if (loaded.mask == null)
 			return loaded.raw;
 		return switch (step) {
-			case MASK -> highlight(loaded.raw, null, loaded.mask);
-			case FOUND -> highlight(loaded.raw, loaded.found, markedByRules(review, loaded.found));
+			case RAW -> loaded.raw;
+			case FILTERING -> highlight(loaded.raw, loaded.found, loaded.mask);
 			case MASKED -> whiteOut(loaded.raw, loaded.mask);
 			case FINAL -> scale(loaded.finalTile, SIZE);
 			// At the size of the final tile, or the lost detail would hide the change of colour
@@ -571,7 +571,7 @@ class TileWindow {
 	private void installDrawing() {
 		canvas.addEventHandler(MouseEvent.MOUSE_PRESSED, e -> {
 			var tool = selectedTool();
-			if (corrections == null || loaded == null || loaded.mask == null || showRaw || shown != Step.MASK)
+			if (corrections == null || loaded == null || loaded.mask == null || showRaw || shown != Step.FILTERING)
 				return;
 			undo.push(copy(loaded.mask));
 			if (undo.size() > 30)
@@ -608,7 +608,7 @@ class TileWindow {
 	}
 
 	private void moveCursor(MouseEvent e) {
-		boolean canDraw = maskTools.isVisible() && shown == Step.MASK && !showRaw;
+		boolean canDraw = maskTools.isVisible() && shown == Step.FILTERING && !showRaw;
 		cursor.setVisible(canDraw);
 		canvas.setCursor(!canDraw ? Cursor.DEFAULT : selectedTool() == Tool.WAND ? Cursor.CROSSHAIR : Cursor.NONE);
 		cursor.setCenterX(e.getX());
@@ -726,7 +726,7 @@ class TileWindow {
 		return mask.getRaster().getSample(x * mask.getWidth() / SIZE, y * mask.getHeight() / SIZE, 0);
 	}
 
-	/** The raw tile with the marks tinted and, unless found is null, glass too. */
+	/** The raw tile with the marks and the glass tinted. */
 	static BufferedImage highlight(BufferedImage raw, BufferedImage found, BufferedImage mask) {
 		var out = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_RGB);
 		for (int y = 0; y < SIZE; y++) {
@@ -737,7 +737,7 @@ class TileWindow {
 				if (mark != 0)
 					// A light tint keeps the tissue visible; the outline shows where the mark ends
 					rgb = isEdge(mask, x, y, mark) ? color : blend(rgb, blend(rgb, color));
-				else if (found != null && (maskAt(found, x, y) & SlideReview.GLASS) != 0)
+				else if ((maskAt(found, x, y) & SlideReview.GLASS) != 0)
 					rgb = blend(rgb, GLASS_COLOR);
 				out.setRGB(x, y, rgb);
 			}
