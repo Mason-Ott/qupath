@@ -60,9 +60,16 @@ of the slide opened last. Stop at any time: it goes on where you left off.
 - **Tools**: the wand (`W`) is chosen at first: like QuPath's own, it selects what looks alike around the mouse as you
   click or drag. There is also a pen (`P`) and an eraser (`E`), and the right button always erases. `Ctrl` and
   scrolling changes the size, which is a size on screen: zoomed in, the tools are finer. `Ctrl+Z` undoes.
-- **Pictures**: click a small picture, or use the left and right arrow keys, to see that step large. Hold `Space` to see the raw tile. **Filtering** shows
-  what is marked: yellow is masked, green is blood and blue is glass. You can draw on any of them; once you do, the
-  marks are outlined there too.
+- **Pictures**: **What's kept** (shown first) keeps what the model gets in full colour: masked parts are greyed
+  with orange stripes and blood is outlined in blue. **Before | after** shows the raw tile left of a line and the final
+  tile right of it: drag across the picture. **Raw**, **Final** and **Colour change** show the whole tile. Below the
+  picture, a bar shows how much of the tile is tissue kept (green), blood (blue) and masked (orange); the empty rest is
+  background. Click one of the small pictures, or a part of the bar, to see only that; click it again to go back. The
+  left and right arrow keys go through every view. Hold `Space` to see the raw tile.
+- **Why**: on the right, the result, why in one sentence, and every check with a limit: its value, a bar with a mark
+  at the limit, and a tick or cross. Measurements without a limit are listed below them.
+- **Fixing**: drawing starts with **Fix the marks…**, or a tool key (`N`, `R`, `W`, `P`, `E`), so a click on the
+  picture never changes the marks by mistake. Once you draw, the marks are outlined on every view.
 
 Everything is saved at once, in `corrections/` in the reviews folder. Making a review again doesn't change it. Back
 this folder up: unlike the reviews, it can't be made again.

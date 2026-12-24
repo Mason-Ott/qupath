@@ -69,9 +69,12 @@ class TestTileReview {
 			assertEquals(5, review.readMask(kept).getRaster().getSample(0, 0, 0));
 			assertEquals(0, review.readMask(kept).getRaster().getSample(1, 0, 0));
 
-			var text = TileWindow.describe(review, kept);
-			assertTrue(text.contains("Ink set to white: 25.0%"), text);
-			assertTrue(text.contains("H&E colour: 50.0% (at least 20.0%)"), text);
+			var checks = TileWindow.checks(review, kept, null);
+			var he = checks.stream().filter(c -> c.name().equals("H&E colour")).findFirst().orElseThrow();
+			assertEquals("50%", he.value());
+			assertEquals("\u2265 20%", he.limit());
+			assertEquals(Boolean.TRUE, he.passed());
+			assertTrue(TileWindow.why(kept, checks).startsWith("Passed"), TileWindow.why(kept, checks));
 		}
 	}
 
