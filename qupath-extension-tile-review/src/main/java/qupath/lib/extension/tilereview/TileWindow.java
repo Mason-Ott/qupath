@@ -74,7 +74,7 @@ class TileWindow {
 	private static final double GRID_PX = 8;
 	private static final double SIDE = 400;
 	/** Masked parts are drawn with stripes of this colour, darker at the edge. */
-	private static final int MASK_EDGE = 0xC4501A;
+	private static final int MASK_EDGE = 0x2B323B;
 	private static final String CAPTION_STYLE = "-fx-text-fill: white; -fx-background-color: rgba(20,20,20,0.75); "
 			+ "-fx-padding: 4 9 4 9; -fx-background-radius: 10; -fx-font-weight: bold;";
 	private static final String OK = "#1e9e62";
@@ -87,10 +87,10 @@ class TileWindow {
 	/**
 	 * What the tile is made of, as the marks shown say. Tissue and blood are what the model gets. Glass is not
 	 * shown: it is the rest of the tile, and masking it made no difference. The colours were
-	 * checked to stay apart for colour blind eyes, and blue and green to stand out from H&amp;E.
+	 * chosen by the user: slate for what is masked, gold for blood, which stands out from H&amp;E.
 	 */
 	enum Layer {
-		TISSUE("Tissue kept", 0x00B894), BLOOD("Blood", 0x257DE0), MASKED("Masked", 0xF47230), GLASS("Glass", 0x9AA5B1);
+		TISSUE("Tissue kept", 0xC0709C), BLOOD("Blood", 0xF2B705), MASKED("Masked", 0x46505C), GLASS("Glass", 0x9AA5B1);
 
 		final String label;
 		final int color;
@@ -108,7 +108,7 @@ class TileWindow {
 
 		String css() {
 			if (this == MASKED)
-				return "-fx-background-color: linear-gradient(from 0px 0px to 6px 6px, repeat, #f47230 50%, #fbc7ae 50%);";
+				return "-fx-background-color: linear-gradient(from 0px 0px to 6px 6px, repeat, #46505c 50%, #a9aeb4 50%);";
 			return String.format(Locale.ROOT, "-fx-background-color: #%06x;", color);
 		}
 	}
@@ -379,7 +379,7 @@ class TileWindow {
 			button.setUserData(view);
 			button.setToggleGroup(views);
 			button.setTooltip(new Tooltip(switch (view) {
-				case KEPT -> "Masked parts striped, blood outlined in blue";
+				case KEPT -> "Masked parts greyed with slate stripes, blood outlined in gold";
 				case CURTAIN -> "Raw on the left, what the model gets on the right: drag across the picture";
 				case CHANGE -> "How much the stain normalisation changed each colour";
 				default -> view.caption;
@@ -433,8 +433,8 @@ class TileWindow {
 				o.setSelected(true);
 				return;
 			}
-			nonTissue.setStyle(nonTissue.isSelected() ? "-fx-base: #f47230; -fx-font-weight: bold;" : "");
-			blood.setStyle(blood.isSelected() ? "-fx-base: #257de0; -fx-font-weight: bold;" : "");
+			nonTissue.setStyle(nonTissue.isSelected() ? "-fx-base: #46505c; -fx-font-weight: bold;" : "");
+			blood.setStyle(blood.isSelected() ? "-fx-base: #f2b705; -fx-font-weight: bold;" : "");
 		});
 		nonTissue.setSelected(true);
 		choose(Tool.WAND);
@@ -446,7 +446,7 @@ class TileWindow {
 		drawTools.getChildren().setAll(new HBox(6, nonTissue, blood), row, size, help,
 				new HBox(6, button("Undo", "Ctrl+Z", this::undo),
 						button("Reset", "Back to what the rules marked", this::resetMask)));
-		var question = new Label("Is every masked (orange) and blood (blue) part right? If not, fix them: "
+		var question = new Label("Is every masked (slate stripes) and blood (gold) part right? If not, fix them: "
 				+ "the tile is then decided with your marks.");
 		question.setWrapText(true);
 		var version = new HBox(8, new Label("Marks shown"), ReviewPane.versionToggle(mine), new Label("X switches"));
@@ -834,7 +834,7 @@ class TileWindow {
 			return;
 		}
 		double ink = current.value("ink");
-		did.getChildren().add(ink > 0 ? chip("Ink masked " + percent(ink), "#9a3a0c", "#fde3d6")
+		did.getChildren().add(ink > 0 ? chip("Ink masked " + percent(ink), "#2b323b", "#e3e6ea")
 				: chip("No ink found", "#555", "#ececec"));
 		if (current.value("normalised") == 1)
 			did.getChildren().add(chip(String.format(Locale.ROOT, "Stain normalised: colours moved %.0f of 255",
@@ -842,7 +842,7 @@ class TileWindow {
 		else
 			did.getChildren().add(chip("Not stain normalised", "#555", "#ececec"));
 		if (current.value("rbc") > 0 && rawBlood(review) && current.value("normalised") == 1)
-			did.getChildren().add(chip("Blood left as it was " + percent(current.value("rbc")), "#1b5fae", "#dbe9fb"));
+			did.getChildren().add(chip("Blood left as it was " + percent(current.value("rbc")), "#6b4f00", "#fdf0c4"));
 	}
 
 	private static Label chip(String text, String color, String background) {

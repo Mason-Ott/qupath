@@ -61,9 +61,9 @@ of the slide opened last. Stop at any time: it goes on where you left off.
   click or drag. There is also a pen (`P`) and an eraser (`E`), and the right button always erases. `Ctrl` and
   scrolling changes the size, which is a size on screen: zoomed in, the tools are finer. `Ctrl+Z` undoes.
 - **Pictures**: **What's kept** (shown first) keeps what the model gets in full colour: masked parts are greyed
-  with orange stripes and blood is outlined in blue. **Before | after** shows the raw tile left of a line and the final
+  with slate stripes and blood is outlined in gold. **Before | after** shows the raw tile left of a line and the final
   tile right of it: drag across the picture. **Raw**, **Final** and **Colour change** show the whole tile. Below the
-  picture, a bar shows how much of the tile is tissue kept (green), blood (blue) and masked (orange); the empty rest is
+  picture, a bar shows how much of the tile is tissue kept (pink), blood (gold) and masked (slate); the empty rest is
   background. Click one of the small pictures, or a part of the bar, to see only that; click it again to go back. The
   left and right arrow keys go through every view. Hold `Space` to see the raw tile.
 - **Why**: on the right, the result, why in one sentence, and every check with a limit: its value, a bar with a mark
