@@ -19,6 +19,7 @@ import static org.bytedeco.opencv.global.opencv_imgproc.matchTemplate;
 import static org.bytedeco.opencv.global.opencv_imgproc.warpAffine;
 import static org.bytedeco.opencv.global.opencv_video.MOTION_AFFINE;
 import static org.bytedeco.opencv.global.opencv_video.MOTION_EUCLIDEAN;
+import static org.bytedeco.opencv.global.opencv_video.MOTION_TRANSLATION;
 import static org.bytedeco.opencv.global.opencv_video.findTransformECC;
 
 import java.awt.Rectangle;
@@ -338,6 +339,73 @@ class SlideAlignment {
 			}
 		}
 		return new Check(match, tissue);
+	}
+
+	/** Side of the square, in full-resolution pixels, that {@link #exact} compares. */
+	static final int EXACT_PX = 384;
+	/** Furthest {@link #exact} looks, in full-resolution pixels, from where the piece puts a point. */
+	private static final int EXACT_SEARCH = 48;
+	/** Least correlation of the cells at full resolution for {@link #exact} to count: only the same cells. */
+	private static final double EXACT_MATCH = 0.7;
+
+	/**
+	 * The exact place at a point of the first slide, at full resolution: how far (in the first slide's pixels) the
+	 * same cells of the second slide are from where the piece puts them. The second slide's point is then
+	 * {@code piece.toSecond()} of the point plus this. A piece is fitted at {@link #FINE_UM} µm per pixel and is off
+	 * by a few full-resolution pixels; a second scan also stretches a little here and there.
+	 *
+	 * @return null where it can't be told: too little tissue, or not the same cells
+	 */
+	static Point2D exact(ImageServer<BufferedImage> first, ImageServer<BufferedImage> second, Piece piece,
+			double x, double y) throws IOException {
+		int x0 = (int)Math.round(x) - EXACT_PX / 2, y0 = (int)Math.round(y) - EXACT_PX / 2;
+		if (x0 < 0 || y0 < 0 || x0 + EXACT_PX > first.getWidth() || y0 + EXACT_PX > first.getHeight())
+			return null;
+		var mine = new Picture(first.readRegion(RegionRequest.createInstance(first.getPath(), 1, x0, y0, EXACT_PX, EXACT_PX)),
+				x0, y0, 1);
+		if (mine.tissueShare() < 0.15)
+			return null;
+		var toSecond = piece.toSecond();
+		var box = toSecond.createTransformedShape(new Rectangle(x0, y0, EXACT_PX, EXACT_PX)).getBounds();
+		box.grow(EXACT_SEARCH + 2, EXACT_SEARCH + 2);
+		var inside = box.intersection(new Rectangle(0, 0, second.getWidth(), second.getHeight()));
+		if (inside.width < EXACT_PX || inside.height < EXACT_PX)
+			return null;
+		var theirs = new Picture(second.readRegion(RegionRequest.createInstance(second.getPath(), 1,
+				inside.x, inside.y, inside.width, inside.height)), inside.x, inside.y, 1);
+		// From a pixel of the bigger square around the first slide's (pixel centres) to a pixel of the second's picture
+		int big = EXACT_PX + 2 * EXACT_SEARCH;
+		var m = AffineTransform.getTranslateInstance(-inside.x - 0.5, -inside.y - 0.5);
+		m.concatenate(toSecond);
+		m.concatenate(AffineTransform.getTranslateInstance(x0 - EXACT_SEARCH + 0.5, y0 - EXACT_SEARCH + 0.5));
+		try (var src = theirs.darkMat(); var turned = new Mat(); var tpl = mine.darkMat(); var result = new Mat();
+				var warp = toMat(m)) {
+			// The second slide's cells, turned and placed as the first's
+			warpAffine(src, turned, warp, new Size(big, big), INTER_LINEAR | WARP_INVERSE_MAP, BORDER_CONSTANT,
+					new Scalar(0.0));
+			// To the nearest pixel, then finer
+			matchTemplate(turned, tpl, result, TM_CCOEFF_NORMED);
+			var best = best(result);
+			if (best.score < EXACT_MATCH)
+				return null;
+			try (var shift = new Mat(2, 3, CV_32F);
+					var criteria = new TermCriteria(TermCriteria.COUNT + TermCriteria.EPS, 50, 1e-4)) {
+				OpenCVTools.putPixelsFloat(shift, new float[] {1, 0, best.x, 0, 1, best.y});
+				double cc;
+				try {
+					cc = findTransformECC(tpl, turned, shift, MOTION_TRANSLATION, criteria, new Mat(), 3);
+				} catch (RuntimeException e) {
+					// Didn't settle: the nearest pixel will do
+					return new Point2D.Double(best.x - EXACT_SEARCH, best.y - EXACT_SEARCH);
+				}
+				var v = OpenCVTools.extractPixels(shift, (float[])null);
+				double dx = v[2] - EXACT_SEARCH, dy = v[5] - EXACT_SEARCH;
+				// Wandered off: the nearest pixel will do
+				if (cc < EXACT_MATCH || Math.hypot(dx - (best.x - EXACT_SEARCH), dy - (best.y - EXACT_SEARCH)) > 2)
+					return new Point2D.Double(best.x - EXACT_SEARCH, best.y - EXACT_SEARCH);
+				return new Point2D.Double(dx, dy);
+			}
+		}
 	}
 
 	/** Takes away what changes over more than a few pixels. */

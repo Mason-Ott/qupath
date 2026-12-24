@@ -87,10 +87,24 @@ is closed.
 
 The second slide opens next to the first, and its tissue is found on the first: anywhere on the slide, turned by any
 angle or mirrored, piece of tissue by piece. From then on, moving or zooming either slide moves the other to the same
-place of the tissue, turned the same way, and a yellow cross shows where the mouse is on the other slide. If they don't
+place of the tissue, turned the same way, and a yellow cross shows where the mouse is on the other slide. Each
+viewer shows its slide's name at the top. If they don't
 line up by themselves, turn off **Linked**, move one slide by hand until both show the same place, and turn it on
 again; this also fixes a line-up that is a little off. Dropping another slide on either viewer puts it in place of that
 slide, and the two are lined up again.
+
+Zoomed in, the slides line up to a fraction of a pixel where the cells are the same. The pieces are fitted at 4 µm per
+pixel, which leaves them a few full-resolution pixels off (up to about 15 on one pair), and a second scan is also
+stretched a little here and there. So around where you look, the same cells are found on both slides at full
+resolution, every 256 pixels, and the linked view and the cross move to that exact place a moment later. On a slide
+scanned twice this left under 0.15 pixel. Two scans don't share their pixel grid, so the middle of a pixel on one can
+rightly be on the edge of a pixel on the other. Where the cells differ (another section) or there is only glass, the
+fit of the piece is used.
+
+**Layout** puts the slides **Side by side** or **Top and bottom**. **Auto** picks whichever shows them larger in the
+window: if the two slides have about the same shape, by their shape (wide slides go one above the other); if not, by
+the shape of the tissue they share once lined up; if they don't line up, side by side. The layout goes back to how it
+was when the other slide is closed.
 
 **How alike** gives a score out of 100 and what it most likely means, with what it is made of:
 
