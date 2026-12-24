@@ -83,6 +83,21 @@ class SlideSummary {
 		var rows = new ArrayList<Row>();
 		double weighted = 0, weights = 0;
 
+		// A copy of the same file: nothing more to measure. Measuring would come out a little under 1, as the
+		// pictures compared are resampled.
+		if (alignment != null && alignment.identical) {
+			rows.add(new Row("Layout", "Lined up exactly: the same size, not moved or turned",
+					shared(alignment, a, b)));
+			String same = "Every square of tissue compared at full resolution is the same, pixel for pixel.";
+			rows.add(new Row("Tissue structure", "Identical", same));
+			rows.add(new Row("Stain colour", "Identical", same));
+			rows.add(new Row("Cells", "Identical", same));
+			var scan = new ArrayList<String[]>();
+			var note = scanDetails(first, second, scan);
+			return new SlideSummary(100, "The same scan: the two files hold the same image (one is a copy of the other).",
+					rows, scan, note);
+		}
+
 		// Layout and structure
 		if (alignment != null) {
 			rows.add(new Row("Layout", layout(alignment, a, b), shared(alignment, a, b)));
@@ -134,6 +149,27 @@ class SlideSummary {
 		var scan = new ArrayList<String[]>();
 		var note = scanDetails(first, second, scan);
 		return new SlideSummary(score, verdict, rows, scan, note);
+	}
+
+	/** The summary as plain text, to paste elsewhere; the scan details with tabs between the columns. */
+	String asText(String first, String second) {
+		var text = new StringBuilder();
+		text.append("Comparing ").append(first).append(" with ").append(second).append('\n');
+		text.append("How alike: ").append(Double.isNaN(score) ? "not measured" : String.format("%.0f out of 100", score))
+				.append('\n').append(verdict).append("\n\n");
+		for (var row : rows) {
+			text.append(row.name()).append(": ").append(row.value()).append('\n');
+			if (!row.detail().isEmpty())
+				text.append("    ").append(row.detail()).append('\n');
+		}
+		if (!scan.isEmpty()) {
+			text.append("\nScan details\t").append(first).append('\t').append(second).append('\n');
+			for (var line : scan)
+				text.append(String.join("\t", line)).append('\n');
+		}
+		if (!scanNote.isEmpty())
+			text.append(scanNote).append('\n');
+		return text.toString();
 	}
 
 	static String name(ImageServer<BufferedImage> server) {

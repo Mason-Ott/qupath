@@ -118,4 +118,25 @@ class TestSlideCompare {
 		assertFalse(SlideCompare.stackedFits(1600, 900, square, square));
 		assertTrue(SlideCompare.stackedFits(900, 1600, square, square));
 	}
+
+	/** A piece's fit by the stain is used only if the stain fits and the slide isn't stretched by it. */
+	@Test
+	void stainFitsThatWanderAreNotUsed() {
+		var outline = AffineTransform.getRotateInstance(2.0);
+		outline.translate(1000, -400);
+		var near = new AffineTransform(outline);
+		near.preConcatenate(AffineTransform.getTranslateInstance(12, -7));
+		near.rotate(0.01);
+		assertTrue(SlideAlignment.trusted(near, outline, 0.4));
+		// Other tissue: the stain hardly fits
+		assertFalse(SlideAlignment.trusted(near, outline, 0.03));
+		assertFalse(SlideAlignment.trusted(near, outline, Double.NaN));
+		// Squeezed by a fifth, as a free (affine) fit to other tissue can be
+		var squeezed = new AffineTransform(outline);
+		squeezed.scale(0.8, 0.8);
+		assertFalse(SlideAlignment.trusted(squeezed, outline, 0.9));
+		var stretched = new AffineTransform(outline);
+		stretched.scale(1, 1.1);
+		assertFalse(SlideAlignment.trusted(stretched, outline, 0.9));
+	}
 }

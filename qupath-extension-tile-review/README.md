@@ -78,6 +78,14 @@ To score other rules against the same marks, export the slides with another conf
 python scripts/score_tile_rules.py --reviews new-reviews/ --corrections ~/tile-reviews/corrections
 ```
 
+## Focused view
+
+**Tile review** and **Compare** buttons at the start of the toolbar open their tabs, which come first among the tabs.
+**Focused view** (on by default, at the end of the toolbar) shows only what is used to look at slides: the Project and
+Image tabs besides these two, and on the toolbar the side panel, move, brightness/contrast, zoom, show annotations and
+detections, the viewer menu (overview, scale bar, counting grid), log and preferences. Turn it off to show all of
+QuPath again; nothing is taken out, and the menus are as they were.
+
 ## Comparing two slides
 
 Drag a slide onto the **right half** of the viewer to compare it with the slide there; onto the left half it replaces
@@ -104,7 +112,21 @@ fit of the piece is used.
 **Layout** puts the slides **Side by side** or **Top and bottom**. **Auto** picks whichever shows them larger in the
 window: if the two slides have about the same shape, by their shape (wide slides go one above the other); if not, by
 the shape of the tissue they share once lined up; if they don't line up, side by side. The layout goes back to how it
-was when the other slide is closed.
+was when the other slide is closed. Whenever the viewers move (the comparison starts, the layout changes, or the
+other slide is closed), the slides are shown whole again; once lined up, the first shows all of both and the second
+follows. A following slide never goes past its own edge.
+
+Slides are taken as mirrored only if the outlines fit clearly better mirrored (by 0.1): a section is seldom turned
+over, and other tissue can fit a little better mirrored by chance. A mirrored slide can't be shown mirrored, so moving
+on one goes the other way on the other. A piece whose stain doesn't fit once lined up (under 0.15, as with other
+tissue), or that the fit would stretch, is placed by the outline alone.
+
+Two files with the same image (the same size, and every square of tissue compared at full resolution the same pixel
+for pixel) are lined up exactly and score 100: "the same scan". Measured, they would come out a little under, as the
+pictures compared are resampled; a slide scanned twice scores about 96.
+
+**Copy details** copies the score, what it means, the rows below and the scan details as text (the scan details with
+tabs between the columns, to paste into a spreadsheet), with the last "Same section here?" result.
 
 **How alike** gives a score out of 100 and what it most likely means, with what it is made of:
 

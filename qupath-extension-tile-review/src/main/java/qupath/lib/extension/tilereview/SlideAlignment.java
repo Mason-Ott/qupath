@@ -77,6 +77,14 @@ class SlideAlignment {
 	/** Pieces with less than this share of the tissue are left out. */
 	private static final double LEAST_PIECE = 0.05;
 	private static final int MAX_PIECES = 12;
+	/** How much better the outlines must fit mirrored for the slides to be taken as mirrored. */
+	private static final double MIRROR_MARGIN = 0.1;
+	/**
+	 * A piece's fit by the stain is kept only if the stain is at least this alike once fitted (other sections of the
+	 * same tissue give about 0.3 to 0.5, other tissue a few hundredths) and the slide isn't stretched by it.
+	 */
+	private static final double LEAST_FIT = 0.15;
+	private static final double MOST_STRETCH = 0.05;
 	/** µm of glass around a piece in its finer fit. */
 	private static final double MARGIN_UM = 250;
 
@@ -120,9 +128,11 @@ class SlideAlignment {
 	/** Tissue of each slide, and the part of the smaller one's that was lined up, in mm²; NaN if lined up by hand. */
 	final double tissueFirst, tissueSecond, tissueShared;
 	final List<String> warnings;
+	/** The two slides hold the same image, pixel for pixel: one file is a copy of the other. */
+	final boolean identical;
 
 	private SlideAlignment(List<Piece> pieces, double outlineMatch, boolean mirrored, boolean secondOnFirst,
-			double whereX, double whereY, double tissueRatio, double[] tissue, List<String> warnings) {
+			double whereX, double whereY, double tissueRatio, double[] tissue, List<String> warnings, boolean identical) {
 		this.pieces = List.copyOf(pieces);
 		this.outlineMatch = outlineMatch;
 		this.mirrored = mirrored;
@@ -134,6 +144,7 @@ class SlideAlignment {
 		this.tissueSecond = tissue[1];
 		this.tissueShared = tissue[2];
 		this.warnings = List.copyOf(warnings);
+		this.identical = identical;
 	}
 
 	/** Slides the user lined up by hand: the same transform everywhere. */
@@ -141,7 +152,7 @@ class SlideAlignment {
 		var everywhere = new Rectangle2D.Double(-1e9, -1e9, 2e9, 2e9);
 		var piece = new Piece(everywhere, everywhere, secondToFirst, Double.NaN);
 		return new SlideAlignment(List.of(piece), Double.NaN, secondToFirst.getDeterminant() < 0, true,
-				Double.NaN, Double.NaN, Double.NaN, new double[] {Double.NaN, Double.NaN, Double.NaN}, List.of());
+				Double.NaN, Double.NaN, Double.NaN, new double[] {Double.NaN, Double.NaN, Double.NaN}, List.of(), false);
 	}
 
 	/** The same, with one piece lined up differently. */
@@ -149,7 +160,7 @@ class SlideAlignment {
 		var list = new ArrayList<>(pieces);
 		list.set(list.indexOf(old), old.with(secondToFirst));
 		return new SlideAlignment(list, outlineMatch, mirrored, secondOnFirst, whereX, whereY, tissueRatio,
-				new double[] {tissueFirst, tissueSecond, tissueShared}, warnings);
+				new double[] {tissueFirst, tissueSecond, tissueShared}, warnings, false);
 	}
 
 	/** The piece at a point of the first slide, or the nearest one. */
@@ -220,11 +231,18 @@ class SlideAlignment {
 		var t32 = secondOnFirst ? a32 : b32;
 
 		progress.accept("Comparing the outlines of the tissue at every rotation");
-		var coarse = sweep(s32, t32, IntStream.range(0, 120).mapToDouble(i -> i * 3.0).toArray(),
-				new boolean[] {false, true}, cancelled);
-		var fine = sweep(s32, t32, IntStream.rangeClosed(-12, 12).mapToDouble(i -> coarse.angle + i * 0.25).toArray(),
-				new boolean[] {coarse.mirrored}, cancelled);
-		logger.info("Outlines: match {} at {} degrees{}", fine.score, fine.angle, fine.mirrored ? ", mirrored" : "");
+		var every = IntStream.range(0, 120).mapToDouble(i -> i * 3.0).toArray();
+		var turned = new Pose[2];
+		for (int m = 0; m < 2; m++) {
+			var coarse = sweep(s32, t32, every, new boolean[] {m == 1}, cancelled);
+			turned[m] = sweep(s32, t32, IntStream.rangeClosed(-12, 12).mapToDouble(i -> coarse.angle + i * 0.25).toArray(),
+					new boolean[] {m == 1}, cancelled);
+		}
+		logger.info("Outlines: match {} at {} degrees; mirrored {} at {} degrees", turned[0].score, turned[0].angle,
+				turned[1].score, turned[1].angle);
+		// A section is seldom mirrored (only if it turns over before it is mounted), while the outlines of other
+		// tissue can fit a little better mirrored by chance: mirrored only if clearly better
+		var fine = turned[1].score > turned[0].score + MIRROR_MARGIN ? turned[1] : turned[0];
 		if (fine.score < 0.3)
 			throw new IOException(String.format("The outlines of the tissue don't line up (best match %.2f).", fine.score));
 		// Source full resolution -> target full resolution
@@ -247,17 +265,24 @@ class SlideAlignment {
 			var piece = found.get(i);
 			var transform = global;
 			double match = Double.NaN;
+			boolean fitted = false;
 			// The pieces' first fit, on the whole slides
 			try (var mask = s8.mask(piece)) {
 				var warp = concat(s8.toPicture(), inverse(transform), t8.toFull());
 				double cc = ecc(t8, s8, warp, mask, motion);
-				transform = concat(t8.toFull(), inverse(warp), s8.toPicture());
+				var fit = concat(t8.toFull(), inverse(warp), s8.toPicture());
 				match = cc;
+				if (trusted(fit, global, cc)) {
+					transform = fit;
+					fitted = true;
+				} else {
+					logger.info("Piece {}: the stain doesn't fit (match {}): placed by the outline", i + 1, cc);
+				}
 			} catch (RuntimeException e) {
 				logger.info("Piece {} could not be fitted at {} µm: {}", i + 1, PIECE_UM, e.getMessage());
 			}
 			// Finer, on the piece and what lies around it
-			if (!Double.isNaN(match)) {
+			if (fitted) {
 				try {
 					var boxS = s8.toFull().createTransformedShape(piece.bounds()).getBounds2D();
 					double um = Math.max(FINE_UM, Math.max(boxS.getWidth(), boxS.getHeight()) * source.mpp / FINE_MAX_PX);
@@ -267,8 +292,11 @@ class SlideAlignment {
 					try (var mask = sc.maskWithin(piece, s8)) {
 						var warp = concat(sc.toPicture(), inverse(transform), tc.toFull());
 						double cc = ecc(tc, sc, warp, mask, motion);
-						transform = concat(tc.toFull(), inverse(warp), sc.toPicture());
-						match = cc;
+						var fit = concat(tc.toFull(), inverse(warp), sc.toPicture());
+						if (trusted(fit, global, cc)) {
+							transform = fit;
+							match = cc;
+						}
 					}
 				} catch (RuntimeException e) {
 					logger.info("Piece {} could not be fitted at {} µm: {}", i + 1, FINE_UM, e.getMessage());
@@ -282,12 +310,56 @@ class SlideAlignment {
 		}
 		if (pieces.isEmpty())
 			throw new IOException("No piece of tissue was large enough to line up.");
+		// A copy of the same file: then the slides line up exactly, without a shift, which the fits come near only
+		progress.accept("Checking whether the slides are copies of one file");
+		boolean identical = identical(first, second, secondOnFirst ? t8 : s8);
+		if (identical) {
+			logger.info("The slides hold the same image, pixel for pixel");
+			pieces.replaceAll(p -> new Piece(p.first(), p.first(), new AffineTransform(), 1));
+		}
 		return new SlideAlignment(pieces, fine.score, fine.mirrored, secondOnFirst,
 				(whereOnTarget.getX() - targetBox.getX()) / targetBox.getWidth(),
 				(whereOnTarget.getY() - targetBox.getY()) / targetBox.getHeight(),
 				Math.min(tissueA, tissueB) / (double)Math.max(tissueA, tissueB),
 				new double[] {area(tissueA, COARSE_UM), area(tissueB, COARSE_UM), area(s8.tissueIn(found), PIECE_UM)},
-				warnings);
+				warnings, identical);
+	}
+
+	/** Side of the squares {@link #identical} compares, in full-resolution pixels. */
+	private static final int SAME_PX = 256;
+
+	/**
+	 * Whether two slides hold the same image: the same size, and the same pixels in squares spread over the
+	 * tissue (glass alone could be blank in two scans). Two scans of one slide are never the same pixel for pixel.
+	 * @param onFirst the first slide's tissue, at a coarse scale
+	 */
+	static boolean identical(ImageServer<BufferedImage> first, ImageServer<BufferedImage> second, Picture onFirst)
+			throws IOException {
+		if (first.getWidth() != second.getWidth() || first.getHeight() != second.getHeight())
+			return false;
+		var tissue = new ArrayList<Integer>();
+		for (int i = 0; i < onFirst.tissue.length; i++)
+			if (onFirst.tissue[i] != 0)
+				tissue.add(i);
+		if (tissue.isEmpty())
+			return false;
+		int n = Math.min(12, tissue.size()), varied = 0;
+		var toFull = onFirst.toFull();
+		for (int k = 0; k < n; k++) {
+			int i = tissue.get((int)((k + 0.5) * tissue.size() / n));
+			var at = toFull.transform(new Point2D.Double(i % onFirst.width + 0.5, i / onFirst.width + 0.5), null);
+			int x = (int)Math.clamp(at.getX() - SAME_PX / 2.0, 0, Math.max(0, first.getWidth() - SAME_PX));
+			int y = (int)Math.clamp(at.getY() - SAME_PX / 2.0, 0, Math.max(0, first.getHeight() - SAME_PX));
+			int w = Math.min(SAME_PX, first.getWidth()), h = Math.min(SAME_PX, first.getHeight());
+			var a = first.readRegion(RegionRequest.createInstance(first.getPath(), 1, x, y, w, h)).getRGB(0, 0, w, h, null, 0, w);
+			var b = second.readRegion(RegionRequest.createInstance(second.getPath(), 1, x, y, w, h)).getRGB(0, 0, w, h, null, 0, w);
+			if (!java.util.Arrays.equals(a, b))
+				return false;
+			// Only squares with something in them count
+			if (java.util.Arrays.stream(a).distinct().limit(50).count() >= 50)
+				varied++;
+		}
+		return varied >= 3;
 	}
 
 	/**
@@ -406,6 +478,24 @@ class SlideAlignment {
 				return new Point2D.Double(dx, dy);
 			}
 		}
+	}
+
+	/**
+	 * Whether a piece's fit by the stain can be used: the stain alike enough once fitted, and the slide neither
+	 * stretched nor squeezed by it compared with the outline's fit (both are read at the same µm per pixel). By the
+	 * stain of other tissue the fit wanders off.
+	 */
+	static boolean trusted(AffineTransform fit, AffineTransform outline, double match) {
+		if (!(match >= LEAST_FIT))
+			return false;
+		for (int column = 0; column < 2; column++) {
+			double a = column == 0 ? Math.hypot(fit.getScaleX(), fit.getShearY()) : Math.hypot(fit.getShearX(), fit.getScaleY());
+			double b = column == 0 ? Math.hypot(outline.getScaleX(), outline.getShearY())
+					: Math.hypot(outline.getShearX(), outline.getScaleY());
+			if (Math.abs(a / b - 1) > MOST_STRETCH)
+				return false;
+		}
+		return true;
 	}
 
 	/** Takes away what changes over more than a few pixels. */
@@ -660,7 +750,7 @@ class SlideAlignment {
 	}
 
 	/** Pixels of a slide at one scale, and where they are on it. */
-	private static final class Picture {
+	static final class Picture {
 
 		final int width, height;
 		final double x, y, ds;

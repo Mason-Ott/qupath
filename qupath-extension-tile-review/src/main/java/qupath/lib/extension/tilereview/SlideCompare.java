@@ -28,6 +28,7 @@ import java.util.function.LongConsumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javafx.animation.PauseTransition;
 import javafx.application.Platform;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ObjectProperty;
@@ -49,6 +50,8 @@ import javafx.scene.control.Separator;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ToggleGroup;
 import javafx.scene.control.Tooltip;
+import javafx.scene.input.Clipboard;
+import javafx.scene.input.ClipboardContent;
 import javafx.scene.input.DragEvent;
 import javafx.scene.input.Dragboard;
 import javafx.scene.input.MouseEvent;
@@ -62,6 +65,7 @@ import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.text.TextAlignment;
+import javafx.util.Duration;
 import qupath.fx.dialogs.Dialogs;
 import qupath.fx.dialogs.FileChoosers;
 import qupath.lib.common.GeneralTools;
@@ -111,6 +115,9 @@ class SlideCompare {
 	private final GridPane scan = new GridPane();
 	private final Label scanNote = wrapped("");
 	private final VBox summary = new VBox(8);
+	private final Button copy = new Button("Copy details");
+	/** The summary shown, as text; null if none. */
+	private String summaryText;
 
 	/** True from opening the second slide until it is closed. */
 	private final BooleanProperty active = new SimpleBooleanProperty(false);
@@ -146,6 +153,8 @@ class SlideCompare {
 	/** Squares to measure, the most wanted first. */
 	private final Deque<Long> wanted = new ArrayDeque<>();
 	private boolean measuring;
+	/** What the first viewer showed when this last fitted the slides; null if never. */
+	private View fittedAt;
 	/** Set while the slides are being lined up automatically. */
 	private boolean aligning;
 	/** The viewer the user moved last, which the other follows. */
@@ -239,6 +248,8 @@ class SlideCompare {
 		HBox.setHgrow(bar, Priority.ALWAYS);
 
 		score.setStyle("-fx-font-size: 2.6em; -fx-font-weight: bold;");
+		// Always whole: the verdict beside it wraps instead
+		score.setMinWidth(Region.USE_PREF_SIZE);
 		verdict.setStyle("-fx-font-weight: bold;");
 		var scoreRow = new HBox(10, score, verdict);
 		scoreRow.setAlignment(Pos.CENTER_LEFT);
@@ -255,7 +266,13 @@ class SlideCompare {
 		rows.getColumnConstraints().setAll(nameColumn, valueColumn);
 		var scanHeading = new Label("Scan details");
 		scanHeading.setStyle("-fx-font-weight: bold;");
-		summary.getChildren().setAll(heading("How alike"), scoreRow, rows, scanHeading, scan, scanNote);
+		copy.setOnAction(e -> copySummary());
+		copy.setTooltip(new Tooltip("Copy the score, what it means and the details below as text"));
+		var spacer = new Region();
+		HBox.setHgrow(spacer, Priority.ALWAYS);
+		var summaryHeading = new HBox(8, heading("How alike"), spacer, copy);
+		summaryHeading.setAlignment(Pos.CENTER_LEFT);
+		summary.getChildren().setAll(summaryHeading, scoreRow, rows, scanHeading, scan, scanNote);
 
 		var layoutLabel = new Label("Layout");
 		var layoutRow = new HBox(8, layoutLabel, layoutToggle());
@@ -426,6 +443,8 @@ class SlideCompare {
 		install();
 		comparing.setVisible(true);
 		showTab.run();
+		// The first slide now has half the space it had
+		fitBoth();
 		align();
 	}
 
@@ -498,6 +517,7 @@ class SlideCompare {
 		var viewer = second;
 		second = null;
 		aligning = false;
+		fittedAt = null;
 		setAlignment(null);
 		leader = null;
 		mouseIn = null;
@@ -514,6 +534,10 @@ class SlideCompare {
 					if (first != null)
 						manager.setActiveViewer(first);
 					manager.setGridSize(1, 1);
+					// The first slide has the whole space again: shown whole, not wherever the old view lands
+					layOut();
+					if (first != null && first.hasServer())
+						first.zoomToFit();
 				}
 			}
 		}
@@ -573,10 +597,15 @@ class SlideCompare {
 				setStatus("");
 				placed.clear();
 				aligning = false;
+				boolean untouched = fittedAt != null && fittedAt.equals(view(first));
 				arrange();
 				setLinked(true);
 				leader = first;
-				follow(first, second);
+				// Both slides whole, now that it is known where one lies on the other, unless the user has moved
+				if (untouched)
+					fitBoth();
+				else
+					follow(first, second);
 				check.setDisable(false);
 			});
 			summarize(id, a, b, result, error);
@@ -626,7 +655,25 @@ class SlideCompare {
 		});
 	}
 
+	/** Put the summary on the clipboard, with what "Same section here?" found if it was asked. */
+	private void copySummary() {
+		if (summaryText == null)
+			return;
+		var text = summaryText;
+		if (checkText.isVisible() && !checkText.getText().isEmpty())
+			text += "\nSame section here? (" + String.format("%.0f, %.0f", first.getCenterPixelX(), first.getCenterPixelY())
+					+ " on " + SlideSummary.name(first.getServer()) + ")\n" + checkText.getText() + "\n";
+		var content = new ClipboardContent();
+		content.putString(text);
+		Clipboard.getSystemClipboard().setContent(content);
+		copy.setText("Copied");
+		var back = new PauseTransition(Duration.seconds(1.5));
+		back.setOnFinished(e -> copy.setText("Copy details"));
+		back.play();
+	}
+
 	private void showSummary(SlideSummary result) {
+		summaryText = result.asText(SlideSummary.name(first.getServer()), SlideSummary.name(second.getServer()));
 		score.setText(Double.isNaN(result.score) ? "—" : String.format("%.0f", result.score));
 		score.setTooltip(new Tooltip("Out of 100: the outline (20), the glands (30) and the cells (40) once lined up, "
 				+ "and the stain colour (10)."));
@@ -849,6 +896,9 @@ class SlideCompare {
 		double x = first.getCenterPixelX(), y = first.getCenterPixelY();
 		var t = firstToSecond(x, y, false);
 		var at = t.transform(new Point2D.Double(x, y), null);
+		// Kept on the slide when following, as there
+		var server = second.getServer();
+		at.setLocation(Math.clamp(at.getX(), 0, server.getWidth()), Math.clamp(at.getY(), 0, server.getHeight()));
 		double ds = first.getDownsampleFactor() * Math.sqrt(Math.abs(t.getDeterminant()));
 		// Two pixels on the screen, and as good as the same zoom and rotation
 		return at.distance(second.getCenterPixelX(), second.getCenterPixelY()) <= 2 * ds
@@ -935,9 +985,11 @@ class SlideCompare {
 		boolean near = leader.getDownsampleFactor() <= EXACT_DS;
 		var t = leader == first ? firstToSecond(x, y, near) : secondToFirst(x, y, near);
 		var to = follow(view(leader), t);
+		// Where the other slide has nothing that matches, as near as its edge: never off in the dark
+		var server = follower.getServer();
 		follower.setRotation(to.rotation());
 		follower.setDownsampleFactor(to.downsample());
-		follower.setCenterPixelLocation(to.x(), to.y());
+		follower.setCenterPixelLocation(Math.clamp(to.x(), 0, server.getWidth()), Math.clamp(to.y(), 0, server.getHeight()));
 		placed.put(follower, new double[] {follower.getDownsampleFactor(), follower.getCenterPixelX(),
 				follower.getCenterPixelY(), follower.getRotation()});
 		describeHere();
@@ -1257,8 +1309,37 @@ class SlideCompare {
 		}
 		if (active != null && manager.getAllViewers().contains(active))
 			manager.setActiveViewer(active);
-		// Laid out now, so that the next check of the layout sees it
+		// The viewers now have other shapes: show the slides whole again, not wherever the old views land
+		fitBoth();
+	}
+
+	/**
+	 * Show both slides whole. Once lined up and linked, the first shows all of both slides' outlines, where one
+	 * lies on the other, and the second follows; before that, each is fitted to its own viewer.
+	 */
+	private void fitBoth() {
 		layOut();
+		if (first == null || second == null || !first.hasServer() || !second.hasServer())
+			return;
+		if (alignment == null || !link.isSelected() || Double.isNaN(alignment.outlineMatch)) {
+			first.zoomToFit();
+			second.zoomToFit();
+		} else {
+			var both = new Rectangle2D.Double(0, 0, first.getServer().getWidth(), first.getServer().getHeight());
+			var secondOutline = new Rectangle2D.Double(0, 0, second.getServer().getWidth(), second.getServer().getHeight());
+			both.add(alignment.pieces.getFirst().toFirst().createTransformedShape(secondOutline).getBounds2D());
+			double w = first.getView().getWidth(), h = first.getView().getHeight();
+			if (w > 0 && h > 0) {
+				first.setDownsampleFactor(Math.max(both.getWidth() / w, both.getHeight() / h));
+				first.setCenterPixelLocation(both.getCenterX(), both.getCenterY());
+			} else {
+				first.zoomToFit();
+			}
+			placed.clear();
+			leader = first;
+			follow(first, second);
+		}
+		fittedAt = view(first);
 	}
 
 	/** Style and lay out the viewers now rather than at the next frame. */
