@@ -29,6 +29,7 @@ import javafx.scene.control.Label;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableRow;
 import javafx.scene.control.TableView;
+import javafx.scene.control.Tooltip;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -62,7 +63,10 @@ class DuplicatesWindow {
 	private final CheckBox different = new CheckBox("Different patients only");
 	private final CheckBox likely = new CheckBox("Score 60 or more only");
 	private final Button search = new Button("Search all slides");
+	private final CheckBox wider = new CheckBox("Wider search");
 	private final Label summary = new Label();
+	/** Pairs found whose slides aren't both here. */
+	private int elsewhere;
 	private final Stage stage = new Stage();
 	private AtomicBoolean cancel;
 
@@ -102,7 +106,9 @@ class DuplicatesWindow {
 		search.setOnAction(e -> search());
 		var gap = new Region();
 		HBox.setHgrow(gap, Priority.ALWAYS);
-		var top = new HBox(12, different, likely, gap, search);
+		wider.setTooltip(new Tooltip("Also compare slides that look less alike, to find other sections of the same "
+				+ "tissue. It takes several times as long."));
+		var top = new HBox(12, different, likely, gap, wider, search);
 		top.setAlignment(Pos.CENTER_LEFT);
 		top.setPadding(new Insets(8));
 		summary.setPadding(new Insets(6, 8, 6, 8));
@@ -140,13 +146,15 @@ class DuplicatesWindow {
 			try {
 				var entries = SlideList.read(from, folder).stream()
 						.collect(Collectors.toMap(SlideList.Entry::name, Function.identity()));
-				var found = DuplicateFinder.read(from).stream()
+				var all = DuplicateFinder.read(from);
+				var found = all.stream()
 						.filter(r -> entries.containsKey(r.slide()) && entries.containsKey(r.other()))
 						.map(r -> new Row(r, entries.get(r.slide()), entries.get(r.other())))
 						// The most alike first
 						.sorted((a, b) -> Double.compare(score(b), score(a)))
 						.toList();
 				Platform.runLater(() -> {
+					elsewhere = all.size() - found.size();
 					rows.setAll(found);
 					describe();
 				});
@@ -171,7 +179,8 @@ class DuplicatesWindow {
 		if (cancel != null)
 			return;
 		summary.setText(rows.isEmpty()
-				? "Searching looks at every slide in the slides folder. It takes hours, and goes on where it stopped."
+				? elsewhere > 0 ? String.format("%,d pairs were found before, but their slides aren't in the slides folder.",
+						elsewhere) : "Searching looks at every slide in the slides folder. It takes hours, and goes on where it stopped."
 				: String.format("%,d of %,d compared pairs shown. Double-click a pair to compare the two slides.",
 						shown.size(), rows.size()));
 	}
@@ -187,6 +196,7 @@ class DuplicatesWindow {
 		var from = reviews.get();
 		var folder = slides.get();
 		var stop = new AtomicBoolean();
+		boolean widely = wider.isSelected();
 		cancel = stop;
 		search.setText("Stop searching");
 		Thread.ofPlatform().name("tile-review-duplicates-search").daemon().start(() -> {
@@ -197,7 +207,7 @@ class DuplicatesWindow {
 					if (entry.file() != null && entry.file().toFile().length() > 0)
 						files.put(entry.name(), entry.file());
 				}
-				DuplicateFinder.find(from, files, stop::get, text -> Platform.runLater(() -> summary.setText(text)));
+				DuplicateFinder.find(from, files, widely, stop::get, text -> Platform.runLater(() -> summary.setText(text)));
 			} catch (InterruptedIOException e) {
 				logger.debug("Search stopped", e);
 			} catch (IOException | RuntimeException e) {

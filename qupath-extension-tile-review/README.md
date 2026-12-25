@@ -72,7 +72,8 @@ It takes hours for hundreds of slides, and goes on where it stopped. Results are
 descriptions in `slide-prints.json`, in the reviews folder. Double-click a pair to compare the two slides.
 
 It finds copies and second scans reliably. It often misses other sections of the same tissue: their outlines differ too
-much for them to be paired. So a pair that isn't listed may still be of the same specimen.
+much for them to be paired. **Wider search** compares pairs that look less alike too, which finds more of those and
+takes several times as long. Even then, a pair that isn't listed may still be of the same specimen.
 
 ## Preparing ahead
 

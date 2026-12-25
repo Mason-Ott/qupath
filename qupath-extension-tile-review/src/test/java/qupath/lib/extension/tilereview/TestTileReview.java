@@ -624,7 +624,7 @@ class TestTileReview {
 		assertEquals(2, one.pieces().size());
 		assertTrue(one.distance(turned) < 0.15, "Turned: " + one.distance(turned));
 		assertTrue(one.distance(different) > 2 * one.distance(turned), "Different: " + one.distance(different));
-		var shortlist = DuplicateFinder.shortlist(java.util.Map.of("a", one, "b", turned, "c", different));
+		var shortlist = DuplicateFinder.shortlist(java.util.Map.of("a", one, "b", turned, "c", different), false);
 		// The most alike pair comes first
 		assertEquals("a", shortlist.getFirst().slide());
 		assertEquals("b", shortlist.getFirst().other());
@@ -635,6 +635,8 @@ class TestTileReview {
 		assertEquals(96, result.score());
 		assertEquals("The same, or a \"copy\", by eye.", result.verdict());
 		assertEquals(0.01, result.unlikeness());
+		Files.writeString(dir.resolve(DuplicateFinder.RESULTS), "a,b,,\"Not lined up.\",0.200\n");
+		assertTrue(Double.isNaN(DuplicateFinder.read(dir).getFirst().score()));
 	}
 
 	@Test

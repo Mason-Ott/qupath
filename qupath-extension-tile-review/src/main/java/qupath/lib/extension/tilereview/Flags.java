@@ -58,13 +58,13 @@ class Flags {
 		return types.isEmpty() ? TYPES : types;
 	}
 
-	/** The types of the issues noted for a slide. */
+	/** The types of the issues noted for a slide, each once. */
 	static List<String> noted(Path reviews, String slide) throws IOException {
 		var notes = reviews.resolve(slide).resolve(NOTES);
 		if (!Files.exists(notes))
 			return List.of();
 		return Files.readAllLines(notes).stream().filter(l -> l.startsWith("## "))
-				.map(l -> l.substring(3).replaceFirst(" \\([^()]*\\)$", "").strip()).toList();
+				.map(l -> l.substring(3).replaceFirst(" \\([^()]*\\)$", "").strip()).distinct().toList();
 	}
 
 	static String shortName(String slide) {

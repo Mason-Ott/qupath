@@ -1209,13 +1209,10 @@ class ReviewPane {
 		Thread.ofPlatform().name("tile-review-stamp").daemon().start(() -> {
 			String error;
 			try {
-				Files.createDirectories(outDir);
-				error = runner.run(setup, slide, outDir, setup.tag(), text -> Platform.runLater(() -> {
+				error = runner.make(setup, slide, outDir, setup.tag(), text -> Platform.runLater(() -> {
 					if (job == runner)
 						progress.setText(text);
 				}));
-				if (error == null && !runner.isCancelled())
-					SlideFolder.pack(outDir.resolve(nameWithoutExtension(slide)));
 			} catch (IOException | RuntimeException e) {
 				logger.error("Could not make the review of {}", slide, e);
 				error = e.toString();

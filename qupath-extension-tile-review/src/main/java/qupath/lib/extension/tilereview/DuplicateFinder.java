@@ -50,6 +50,10 @@ class DuplicateFinder {
 	/** that are no more unlike it than this. Copies and second scans are under 0.2. */
 	static final double MOST_UNLIKE = 0.35;
 
+	/** The same for a wider search, which also finds most other sections of the same tissue, and much else. */
+	private static final int WIDER_NEAREST = 6;
+	private static final double WIDER_MOST_UNLIKE = 0.5;
+
 	/** @param unlikeness how unlike their descriptions are */
 	record Pair(String slide, String other, double unlikeness) {}
 
@@ -57,7 +61,9 @@ class DuplicateFinder {
 	record Result(String slide, String other, double score, String verdict, double unlikeness) {}
 
 	/** The pairs worth comparing, the most alike first. */
-	static List<Pair> shortlist(Map<String, SlidePrint> prints) {
+	static List<Pair> shortlist(Map<String, SlidePrint> prints, boolean wider) {
+		int nearest = wider ? WIDER_NEAREST : NEAREST;
+		double mostUnlike = wider ? WIDER_MOST_UNLIKE : MOST_UNLIKE;
 		var pairs = new LinkedHashMap<String, Pair>();
 		for (var slide : prints.entrySet()) {
 			prints.entrySet().stream()
@@ -67,9 +73,9 @@ class DuplicateFinder {
 						var b = a.equals(slide.getKey()) ? o.getKey() : slide.getKey();
 						return new Pair(a, b, slide.getValue().distance(o.getValue()));
 					})
-					.filter(p -> p.unlikeness() <= MOST_UNLIKE)
+					.filter(p -> p.unlikeness() <= mostUnlike)
 					.sorted(Comparator.comparingDouble(Pair::unlikeness))
-					.limit(NEAREST)
+					.limit(nearest)
 					.forEach(p -> pairs.put(p.slide() + "," + p.other(), p));
 		}
 		return pairs.values().stream().sorted(Comparator.comparingDouble(Pair::unlikeness)).toList();
@@ -87,7 +93,8 @@ class DuplicateFinder {
 			int first = line.indexOf('"'), last = line.lastIndexOf('"');
 			if (first < 0 || last <= first)
 				continue;
-			var start = line.substring(0, first).split(",");
+			// A pair without a score has an empty cell there
+			var start = line.substring(0, first).split(",", -1);
 			results.add(new Result(start[0], start[1], start[2].isEmpty() ? Double.NaN : Double.parseDouble(start[2]),
 					line.substring(first + 1, last).replace("\"\"", "\""),
 					Double.parseDouble(line.substring(last + 2))));
@@ -146,14 +153,15 @@ class DuplicateFinder {
 
 	/**
 	 * @param slides the slides to look through, by name
+	 * @param wider compare pairs that look less alike too
 	 * @return every pair compared, now or before
 	 */
-	static List<Result> find(Path reviews, Map<String, Path> slides, BooleanSupplier cancelled,
+	static List<Result> find(Path reviews, Map<String, Path> slides, boolean wider, BooleanSupplier cancelled,
 			Consumer<String> progress) throws IOException {
 		var prints = describe(reviews, slides, cancelled, progress);
 		var results = read(reviews);
 		var have = results.stream().map(r -> r.slide() + "," + r.other()).collect(java.util.stream.Collectors.toSet());
-		var todo = shortlist(prints).stream().filter(p -> !have.contains(p.slide() + "," + p.other())).toList();
+		var todo = shortlist(prints, wider).stream().filter(p -> !have.contains(p.slide() + "," + p.other())).toList();
 
 		var file = reviews.resolve(RESULTS);
 		if (!Files.exists(file))

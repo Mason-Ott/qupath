@@ -1,14 +1,10 @@
 package qupath.lib.extension.tilereview;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.function.Consumer;
-import java.util.stream.Stream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,14 +17,8 @@ class Preparer {
 
 	private static final Logger logger = LoggerFactory.getLogger(Preparer.class);
 
-	/** Where reviews are made before they are moved into place, so that one that is stopped leaves nothing behind. */
-	private static final String WORKING = ".preparing";
 	/** Nothing is prepared with less free space than this. */
 	private static final long LEAST_FREE = 5_000_000_000L;
-	private static final List<String> PARTS = List.of("final.zip", "masks.zip", "overview.png", "tiles.csv",
-			// Last: a folder is taken for a review once it has this
-			"manifest.json");
-
 	private volatile StampRunner runner;
 	private volatile boolean stopped;
 	private volatile Path current;
@@ -75,7 +65,6 @@ class Preparer {
 	 */
 	void run(StampRunner.Setup setup, Path reviews, List<Path> slides, String tag, Consumer<Integer> progress,
 			Consumer<Path> made) {
-		var working = reviews.resolve(WORKING);
 		int done = 0;
 		for (var slide : slides) {
 			if (stopped || reviews.toFile().getUsableSpace() < LEAST_FREE)
@@ -83,42 +72,20 @@ class Preparer {
 			progress.accept(done);
 			current = slide;
 			try {
-				Files.createDirectories(working);
 				runner = new StampRunner();
 				if (stopped)
 					break;
-				var error = runner.run(setup, slide, working, tag, text -> {});
+				var error = runner.make(setup, slide, reviews, tag, text -> {});
 				if (error != null)
 					logger.warn("Could not prepare {}: {}", slide, error);
-				else if (!stopped) {
-					var name = SlideList.stem(slide);
-					move(working.resolve(name), reviews.resolve(name));
+				else if (!runner.isCancelled())
 					made.accept(slide);
-				}
 			} catch (IOException | RuntimeException e) {
 				logger.warn("Could not prepare {}", slide, e);
 			} finally {
 				current = null;
 			}
 			done++;
-		}
-		delete(working);
-	}
-
-	private static void move(Path from, Path to) throws IOException {
-		Files.createDirectories(to);
-		for (var part : PARTS)
-			Files.move(from.resolve(part), to.resolve(part), StandardCopyOption.REPLACE_EXISTING);
-		SlideFolder.pack(to);
-	}
-
-	private static void delete(Path folder) {
-		if (!Files.exists(folder))
-			return;
-		try (Stream<Path> files = Files.walk(folder)) {
-			files.sorted(Comparator.reverseOrder()).forEach(f -> f.toFile().delete());
-		} catch (IOException e) {
-			logger.debug("Could not delete {}", folder, e);
 		}
 	}
 

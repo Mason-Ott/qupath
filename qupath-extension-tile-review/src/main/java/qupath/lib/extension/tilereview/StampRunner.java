@@ -7,6 +7,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
@@ -142,6 +143,43 @@ class StampRunner {
 		}
 	}
 
+	/**
+	 * Make the review of a slide and put it in its folder in the reviews folder. STAMP writes into a folder of its own
+	 * first: it won't write into a slide folder, and a run that is stopped or fails leaves the folder as it was.
+	 *
+	 * @return null if it worked or was cancelled, otherwise what went wrong
+	 */
+	String make(Setup setup, Path slide, Path reviews, String tag, Consumer<String> progress) throws IOException {
+		var working = Files.createTempDirectory(Files.createDirectories(reviews), ".making-");
+		try {
+			var error = run(setup, slide, working, tag, progress);
+			if (error == null && !isCancelled()) {
+				var name = SlideList.stem(slide);
+				moveIn(working.resolve(name), reviews.resolve(name));
+			}
+			return error;
+		} finally {
+			delete(working);
+		}
+	}
+
+	/** Move the files STAMP wrote into a slide folder, and pack them. */
+	static void moveIn(Path from, Path to) throws IOException {
+		Files.createDirectories(to);
+		// The manifest last: a folder is taken for a review once it has this
+		for (var part : List.of("final.zip", "masks.zip", "overview.png", "tiles.csv", "manifest.json"))
+			Files.move(from.resolve(part), to.resolve(part), StandardCopyOption.REPLACE_EXISTING);
+		SlideFolder.pack(to);
+	}
+
+	private static void delete(Path folder) {
+		try (Stream<Path> files = Files.walk(folder)) {
+			files.sorted(Comparator.reverseOrder()).forEach(f -> f.toFile().delete());
+		} catch (IOException e) {
+			logger.debug("Could not delete {}", folder, e);
+		}
+	}
+
 	/** The report on how the rules do against the corrections. Takes a few seconds. */
 	static String score(Path stamp, Path reviews) throws IOException, InterruptedException {
 		var script = stamp.resolve(SCORE_SCRIPT);
@@ -157,9 +195,7 @@ class StampRunner {
 			process.waitFor();
 			return text.replace(copy.toString(), reviews.toString());
 		} finally {
-			try (Stream<Path> files = Files.walk(copy)) {
-				files.sorted(Comparator.reverseOrder()).forEach(f -> f.toFile().delete());
-			}
+			delete(copy);
 		}
 	}
 
