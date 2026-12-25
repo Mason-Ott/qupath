@@ -189,7 +189,7 @@ class DatasetExport {
 					&& (names.contains(cells[at].strip()) || shortNames.contains(cells[at].strip())))
 				rows.add(Arrays.stream(keep).mapToObj(i -> cells[i]).collect(Collectors.joining(",")));
 		}
-		Files.write(to, rows);
+		Files.writeString(to, String.join("\n", rows) + "\n");
 	}
 
 	private static void writeIssues(List<SlideList.Entry> entries, Path to) throws IOException {
