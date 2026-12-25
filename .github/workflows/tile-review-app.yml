@@ -1,0 +1,79 @@
+# Builds the app with the Tile review extension for Linux, Windows and Mac, and publishes it as a release.
+
+name: Tile review app
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the release, such as tile-review-1"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-latest
+            name: Linux
+          - platform: windows-latest
+            name: Windows
+          - platform: macos-latest
+            name: Mac-AppleSilicon
+          - platform: macos-15-intel
+            name: Mac-Intel
+    runs-on: ${{ matrix.platform }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          java-version: 25
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build the app
+        run: ./gradlew jpackage -P package=image
+      - name: Pack it
+        run: |
+          mkdir out
+          name=QuPath-TileReview-${{ matrix.name }}
+          case "${{ matrix.name }}" in
+            Linux)
+              cp jpackage/linux/add-to-menu.sh build/dist/QuPath/
+              tar -cJf out/$name.tar.xz -C build/dist QuPath ;;
+            Windows)
+              (cd build/dist && 7z a -tzip ../../out/$name.zip ./*/) ;;
+            Mac-*)
+              ditto -c -k --keepParent build/dist/*.app out/$name.zip ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: out/*
+          retention-days: 3
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: out
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "QuPath with Tile review ($TAG)" \
+            --notes-file .github/tile-review-release.md
