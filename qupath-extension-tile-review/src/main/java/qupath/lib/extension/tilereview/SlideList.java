@@ -94,10 +94,16 @@ class SlideList {
 				logger.warn("Could not read all about {}", name, e);
 			}
 			entries.add(new Entry(name, patients.getOrDefault(Flags.shortName(name), patients.getOrDefault(name, "")),
-					files.get(name), reviewed, kept, checked, todo == null ? 0 : todo.listed(name),
+					files.containsKey(name) ? files.get(name) : own(folder, name), reviewed, kept, checked, todo == null ? 0 : todo.listed(name),
 					todo == null ? 0 : todo.left(name), flags));
 		}
 		return entries;
+	}
+
+	/** The slide in its own folder, as in an exported dataset, or null. */
+	static Path own(Path folder, String name) {
+		return EXTENSIONS.stream().map(e -> folder.resolve(name + e)).filter(Files::isRegularFile).findFirst()
+				.orElse(null);
 	}
 
 	private static int kept(Path folder) throws IOException {

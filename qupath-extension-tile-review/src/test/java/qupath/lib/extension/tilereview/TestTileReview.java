@@ -520,4 +520,84 @@ class TestTileReview {
 		assertEquals(List.of("Out of focus"), list.get(2).flags());
 	}
 
+	/** A classic TIFF like a small .svs: a tiled layer, a strip picture as a label is, and another tiled layer. */
+	private static byte[] svs() {
+		var b = java.nio.ByteBuffer.allocate(2000).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+		b.put((byte)'I').put((byte)'I').putShort((short)42).putInt(8);
+		int at = 8;
+		var descriptions = new String[] {"Aperio test 4x4|AppMag = 40|Filename = SECRET|MPP = 0.25|User = SECRET",
+				"label SECRET", "Aperio test 2x2|Filename = SECRET"};
+		for (int page = 0; page < 3; page++) {
+			boolean tiled = page != 1;
+			int n = tiled ? 4 : 2;
+			int text = at + 2 + n * 12 + 4;
+			var bytes = (descriptions[page] + "\0").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+			int data = text + bytes.length;
+			int next = data + 3;
+			b.position(at);
+			b.putShort((short)n);
+			b.putShort((short)270).putShort((short)2).putInt(bytes.length).putInt(text);
+			if (tiled) {
+				b.putShort((short)322).putShort((short)3).putInt(1).putInt(2);
+				b.putShort((short)324).putShort((short)4).putInt(1).putInt(data);
+				b.putShort((short)325).putShort((short)4).putInt(1).putInt(3);
+			} else {
+				b.putShort((short)273).putShort((short)4).putInt(1).putInt(data);
+			}
+			b.putInt(page == 2 ? 0 : next);
+			b.put(text, bytes);
+			b.put(data, new byte[] {(byte)(10 + page), 20, 30});
+			at = next;
+		}
+		return java.util.Arrays.copyOf(b.array(), at);
+	}
+
+	@Test
+	void stripsSlide(@TempDir Path dir) throws IOException {
+		var from = Files.write(dir.resolve("a.svs"), svs());
+		var to = dir.resolve("b.svs");
+		SlideStripper.copy(from, to, () -> false);
+		var copy = new String(Files.readAllBytes(to), java.nio.charset.StandardCharsets.ISO_8859_1);
+		assertFalse(copy.contains("SECRET"), "Personal details are still there");
+		assertTrue(copy.contains("Aperio test 4x4|AppMag = 40|MPP = 0.25"));
+		assertTrue(copy.contains("\n\u0014\u001e"), "The first layer's tile");
+		assertTrue(copy.contains("\u000c\u0014\u001e"), "The second layer's tile");
+		assertFalse(Files.exists(dir.resolve("b.svs.part")));
+		assertThrows(IOException.class, () -> SlideStripper.copy(dir.resolve("none.svs"), to, () -> false));
+	}
+
+	@Test
+	void exportsDataset(@TempDir Path dir) throws IOException {
+		var reviews = Files.createDirectory(dir.resolve("reviews"));
+		var folder = Files.createDirectory(reviews.resolve("ABC_A0002"));
+		write(folder, 1);
+		var manifest = Files.readString(folder.resolve("manifest.json"));
+		Files.writeString(folder.resolve("manifest.json"),
+				manifest.replaceFirst("\\{", "{\"counts\": {\"kept\": 7}, "));
+		var old = Files.createDirectories(reviews.resolve("corrections/ABC_A0002"));
+		Files.write(old.resolve("0_0.png"), new byte[] {1, 2});
+		Files.writeString(reviews.resolve(SlideList.PATIENTS), "slide_id,label,patient_id\nA0002,1,12\nA0009,0,99\n");
+		Flags.add(reviews, "ABC_A0002", new Flags.Flag("Out of focus", "soft", "", null), null,
+				java.time.LocalDateTime.of(2026, 1, 2, 3, 4));
+
+		var entries = SlideList.read(reviews, null);
+		var to = dir.resolve("out");
+		var problems = DatasetExport.export(reviews, entries, to, null, () -> false, s -> {});
+		assertEquals(1, problems.size(), "There is no slide file: " + problems);
+		var slides = DatasetExport.slideFolders(to);
+		assertEquals(to.resolve("slides"), slides);
+		assertTrue(Files.exists(slides.resolve("ABC_A0002/tiling.zip")));
+		assertTrue(new SlideFolder.Marks(slides.resolve("ABC_A0002/my-work.zip")).names().contains("0_0.png"));
+		assertEquals("slide_id,patient_id\nA0002,12\n", Files.readString(slides.resolve(SlideList.PATIENTS)));
+		assertTrue(Files.readString(to.resolve(Flags.LIST))
+				.contains("## Out of focus\n\n- A0002 (flagged 2 Jan 2026)\n  - soft\n"));
+		assertEquals(to.resolve(Flags.LIST), Flags.list(slides, ""));
+		assertTrue(Files.exists(to.resolve("project.qpproj")));
+		// What was changed in the dataset stays when exported to again
+		assertFalse(Files.exists(slides.resolve("ABC_A0002/my-work.previous.zip")));
+		new SlideFolder.Marks(slides.resolve("ABC_A0002/my-work.zip")).write("1_0.png", new byte[] {3});
+		DatasetExport.export(reviews, entries, to, null, () -> false, s -> {});
+		assertTrue(new SlideFolder.Marks(slides.resolve("ABC_A0002/my-work.zip")).names().contains("1_0.png"));
+	}
+
 }

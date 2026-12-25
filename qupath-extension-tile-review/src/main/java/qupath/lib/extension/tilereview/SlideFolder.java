@@ -199,7 +199,7 @@ class SlideFolder {
 	}
 
 	/** Replace a zip file in one step, so that it is never left half written. */
-	private static void writeZip(Path file, Map<String, byte[]> entries) throws IOException {
+	static void writeZip(Path file, Map<String, byte[]> entries) throws IOException {
 		var temp = Files.createTempFile(file.getParent(), ".work", ".tmp");
 		try {
 			try (var out = new ZipOutputStream(Files.newOutputStream(temp))) {

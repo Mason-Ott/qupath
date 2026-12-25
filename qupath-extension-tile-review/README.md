@@ -48,6 +48,21 @@ show only some (such as the flagged ones), sort by any column, and double-click 
 Patients come from `patients.csv` in the reviews folder, a table with the columns `slide_id` and `patient_id`, and
 optionally `hospital`.
 
+## Exporting a dataset
+
+In the slide list, **Export selected...** (select with Ctrl or Shift and click) or **Export all...** makes a folder to
+give to someone else: `project.qpproj`, `slides.csv`, `ISSUES_BY_TYPE.md`, and under `slides/` a folder per slide with
+the slide, `tiling.zip`, `my-work.zip`, `notes.md` and pictures. They open the project in QuPath with this extension;
+the tab then uses the dataset's own tiling, marks and flags, and their changes are saved in it.
+
+The slides are copied at full detail without the original file names, user names, label or overview photos: only the
+tissue's layers and the scanner, date, magnification and pixel size. Only `.svs` slides can be copied that way; others
+are left out and listed. The patients' table only has `slide_id`, `patient_id` and `hospital`, for the exported slides.
+The whole list of issues is included only if you tick it, as it says things about other slides too.
+
+Exporting into the same folder again goes on where it stopped, replaces the tiling, and leaves the marks and notes
+there as they are. Allow about half a minute per GB from a network drive.
+
 ## Flagging a slide
 
 **Flag slide** on the toolbar notes what is wrong with the open slide: a type, a note, a second slide (filled in when

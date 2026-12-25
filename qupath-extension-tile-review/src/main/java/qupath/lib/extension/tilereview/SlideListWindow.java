@@ -5,10 +5,12 @@ import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,11 +27,13 @@ import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.SelectionMode;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableRow;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
+import javafx.scene.control.Tooltip;
 import javafx.scene.input.KeyCode;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
@@ -78,9 +82,10 @@ class SlideListWindow {
 	/**
 	 * @param open opens a slide
 	 * @param chooseSlides asks for the folder with the slides
+	 * @param export exports slides; the second argument says whether these are all of them
 	 */
 	SlideListWindow(Window owner, Supplier<Path> reviews, Supplier<Path> slides, Consumer<Path> open,
-			Runnable chooseSlides) {
+			Runnable chooseSlides, BiConsumer<List<SlideList.Entry>, Boolean> export) {
 		this.reviews = reviews;
 		this.slides = slides;
 
@@ -133,7 +138,13 @@ class SlideListWindow {
 		var again = new Button("Refresh");
 		again.setOnAction(e -> refresh());
 		HBox.setHgrow(search, Priority.ALWAYS);
-		var top = new HBox(8, search, show, folder, again);
+		table.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
+		var selected = new Button("Export selected...");
+		selected.setTooltip(new Tooltip("Ctrl or Shift and click to select several"));
+		selected.setOnAction(e -> export.accept(List.copyOf(table.getSelectionModel().getSelectedItems()), false));
+		var all = new Button("Export all...");
+		all.setOnAction(e -> export.accept(List.copyOf(entries), true));
+		var top = new HBox(8, search, show, folder, again, selected, all);
 		top.setAlignment(Pos.CENTER_LEFT);
 		top.setPadding(new Insets(8));
 		summary.setPadding(new Insets(6, 8, 6, 8));
@@ -143,7 +154,7 @@ class SlideListWindow {
 		pane.setBottom(summary);
 		stage.initOwner(owner);
 		stage.setTitle("Slides");
-		stage.setScene(new Scene(pane, 940, 620));
+		stage.setScene(new Scene(pane, 1080, 620));
 		// Marks and flags are made while this is behind the main window
 		stage.focusedProperty().addListener((v, o, n) -> {
 			if (n)
@@ -203,11 +214,13 @@ class SlideListWindow {
 			Platform.runLater(() -> {
 				if (id != reading)
 					return;
-				var selected = table.getSelectionModel().getSelectedItem();
+				var selected = table.getSelectionModel().getSelectedItems().stream().filter(e -> e != null)
+						.map(SlideList.Entry::name).collect(Collectors.toSet());
+				table.getSelectionModel().clearSelection();
 				entries.setAll(result);
-				if (selected != null) {
-					table.getItems().stream().filter(e -> e.name().equals(selected.name())).findFirst()
-							.ifPresent(e -> table.getSelectionModel().select(e));
+				for (var entry : table.getItems()) {
+					if (selected.contains(entry.name()))
+						table.getSelectionModel().select(entry);
 				}
 				describe();
 				if (error != null)

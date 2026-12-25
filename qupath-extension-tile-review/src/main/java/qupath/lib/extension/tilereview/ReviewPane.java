@@ -3,6 +3,7 @@ package qupath.lib.extension.tilereview;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
@@ -14,6 +15,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.imageio.ImageIO;
 
@@ -316,6 +318,8 @@ class ReviewPane {
 		applyView();
 		// Off while two slides are compared, and back after
 		slides.activeProperty().addListener((v, o, n) -> load());
+		// A dataset has its own reviews folder and lists
+		qupath.projectProperty().addListener((v, o, n) -> settingsChanged());
 		qupath.viewerProperty().addListener((v, o, n) -> viewerChanged());
 		qupath.imageDataProperty().addListener((v, o, n) -> {
 			skipImageTypeQuestion(n);
@@ -543,12 +547,23 @@ class ReviewPane {
 				wrapped("Stain reference: " + (setup == null || setup.stainReference() == null
 						? "from the config" : setup.stainReference())),
 				wrapped("Reviews: " + reviewsFolder()),
-				wrapped("Issues list: " + (Flags.list(reviewsFolder(), issues.get()) == null ? "none, notes only"
-						: Flags.list(reviewsFolder(), issues.get()))));
+				wrapped("Issues list: " + (issuesList() == null ? "none, notes only"
+						: issuesList())));
 	}
 
 	private Path reviewsFolder() {
+		// An exported dataset that is open as a project has its own
+		var dataset = datasetFolder();
+		if (dataset != null)
+			return dataset;
 		return folder.get().isBlank() ? Path.of(System.getProperty("user.home"), "tile-reviews") : Path.of(folder.get());
+	}
+
+	/** The slide folders of the open project, if it is an exported dataset, or else null. */
+	private Path datasetFolder() {
+		var project = qupath.getProject();
+		var path = project == null ? null : project.getPath();
+		return path == null ? null : DatasetExport.slideFolders(path.getParent());
 	}
 
 	/** What to run, or null if STAMP isn't found. */
@@ -621,6 +636,11 @@ class ReviewPane {
 		settingsChanged();
 	}
 
+	/** The list of issues to add flags to, or null. */
+	private Path issuesList() {
+		return Flags.list(reviewsFolder(), datasetFolder() != null ? "" : issues.get());
+	}
+
 	/** Open the window with the table of slides. */
 	void showSlides() {
 		if (slideList == null) {
@@ -629,9 +649,82 @@ class ReviewPane {
 						var chosen = FileChoosers.promptForDirectory(qupath.getStage(), "Folder with the slides", null);
 						if (chosen != null)
 							slidesFolder.set(chosen.toString());
-					});
+					}, this::exportDataset);
 		}
 		slideList.show();
+	}
+
+	/** Ask where to, and export these slides in the background. */
+	private void exportDataset(List<SlideList.Entry> entries, boolean everything) {
+		if (entries.isEmpty()) {
+			Dialogs.showInfoNotification("Tile review", "Select the slides to export first.");
+			return;
+		}
+		var chosen = FileChoosers.promptForDirectory(qupath.getStage(), "Empty folder to export into", null);
+		if (chosen == null)
+			return;
+		var to = chosen.toPath();
+		long bytes = 0;
+		for (var entry : entries) {
+			if (entry.file() != null && !Files.exists(to.resolve(DatasetExport.SLIDES).resolve(entry.name())
+					.resolve(entry.file().getFileName().toString())))
+				bytes += entry.file().toFile().length();
+		}
+		long free = to.toFile().getUsableSpace();
+		if (bytes > free) {
+			Dialogs.showErrorMessage("Export dataset", String.format(
+					"The slides need about %.0f GB and there is %.0f GB free there.", bytes / 1e9, free / 1e9));
+			return;
+		}
+		var list = issuesList();
+		var whole = new CheckBox("Include the whole list of issues, with what it says about other slides");
+		whole.setSelected(everything && list != null);
+		whole.setDisable(list == null);
+		var text = wrapped(String.format("%,d slides, about %.1f GB, into %s.\nThe original file names and other "
+				+ "personal details are removed from the copies.", entries.size(), bytes / 1e9, to));
+		var box = new VBox(10, text, whole);
+		box.setPrefWidth(440);
+		if (!Dialogs.showConfirmDialog("Export dataset", box))
+			return;
+
+		var cancelled = new AtomicBoolean();
+		var status = wrapped("Starting");
+		var bar = new ProgressBar(ProgressBar.INDETERMINATE_PROGRESS);
+		bar.setMaxWidth(Double.MAX_VALUE);
+		var button = new Button("Cancel");
+		var stage = new Stage();
+		stage.initOwner(qupath.getStage());
+		stage.setTitle("Exporting");
+		var pane = new VBox(8, status, bar, button);
+		pane.setPadding(new Insets(12));
+		stage.setScene(new Scene(pane, 420, 130));
+		button.setOnAction(e -> cancelled.set(true));
+		stage.setOnCloseRequest(e -> cancelled.set(true));
+		stage.show();
+
+		var reviews = reviewsFolder();
+		var include = whole.isSelected() ? list : null;
+		Thread.ofPlatform().name("tile-review-export").start(() -> {
+			String result;
+			try {
+				var problems = DatasetExport.export(reviews, entries, to, include, cancelled::get,
+						s -> Platform.runLater(() -> status.setText(s)));
+				result = "Exported to " + to + (problems.isEmpty() ? "."
+						: ".\n\nNot everything could be exported:\n" + String.join("\n",
+								problems.subList(0, Math.min(15, problems.size())))
+								+ (problems.size() > 15 ? "\nand " + (problems.size() - 15) + " more" : ""));
+			} catch (InterruptedIOException e) {
+				result = "Stopped. Export into the same folder again to go on.";
+			} catch (IOException | RuntimeException e) {
+				logger.error("Could not export to {}", to, e);
+				result = "The export failed: " + e.getMessage();
+			}
+			var message = result;
+			Platform.runLater(() -> {
+				stage.close();
+				Dialogs.showMessageDialog("Export dataset", message);
+			});
+		});
 	}
 
 	private void openFile(Path slide) {
@@ -663,7 +756,7 @@ class ReviewPane {
 			// Taken before the dialog covers the slide
 			var view = qupath.getViewerManager().getRegion().snapshot(null, null);
 			var reviews = reviewsFolder();
-			var list = Flags.list(reviews, issues.get());
+			var list = issuesList();
 			var answer = FlagDialog.ask(qupath.getStage(), slide, other, Flags.types(list), Flags.noted(reviews, slide),
 					"Written to " + slide + "/" + Flags.NOTES
 							+ (list == null ? ". No list of issues was found: choose one under Settings."
@@ -1341,8 +1434,11 @@ class ReviewPane {
 		describeTodo();
 	}
 
-	/** The slide with this name in the folder of the last one opened, or null. */
+	/** The slide with this name in its own folder or in that of the last one opened, or null. */
 	private Path findSlide(String name) {
+		var own = SlideList.own(reviewsFolder().resolve(name), name);
+		if (own != null)
+			return own;
 		if (slidesFolder.get().isBlank())
 			return null;
 		try (var files = Files.newDirectoryStream(Path.of(slidesFolder.get()),
