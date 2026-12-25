@@ -490,4 +490,34 @@ class TestTileReview {
 		assertFalse(SlideFolder.hasReview(reviews.resolve("ABC_A0002")));
 	}
 
+	@Test
+	void slideList(@TempDir Path dir) throws IOException {
+		var reviews = Files.createDirectory(dir.resolve("reviews"));
+		var slides = Files.createDirectory(dir.resolve("slides"));
+		Files.createFile(slides.resolve("ABC_A0001.svs"));
+		Files.createFile(slides.resolve("ABC_A0002.svs"));
+		Files.createFile(slides.resolve("notes.txt"));
+		var folder = Files.createDirectory(reviews.resolve("ABC_A0002"));
+		write(folder, 1);
+		var manifest = Files.readString(folder.resolve("manifest.json"));
+		Files.writeString(folder.resolve("manifest.json"),
+				manifest.replaceFirst("\\{", "{\"counts\": {\"kept\": 7}, "));
+		SlideFolder.pack(folder);
+		Files.writeString(reviews.resolve(SlideList.PATIENTS), "slide_id,label,patient_id,hospital\nA0002,1,12,North\n");
+		Files.writeString(reviews.resolve(TodoList.FILE), "slide,col,row\nABC_A0002,0,0\n");
+		Flags.add(reviews, "ABC_A0003", new Flags.Flag("Out of focus", "", "", null), null,
+				java.time.LocalDateTime.of(2026, 1, 2, 3, 4));
+
+		var list = SlideList.read(reviews, slides);
+		assertEquals(List.of("ABC_A0001", "ABC_A0002", "ABC_A0003"), list.stream().map(SlideList.Entry::name).toList());
+		assertFalse(list.get(0).reviewed());
+		var second = list.get(1);
+		assertEquals("North 12", second.patient());
+		assertEquals(7, second.kept());
+		assertEquals(1, second.listed());
+		assertEquals(1, second.left());
+		assertNull(list.get(2).file());
+		assertEquals(List.of("Out of focus"), list.get(2).flags());
+	}
+
 }

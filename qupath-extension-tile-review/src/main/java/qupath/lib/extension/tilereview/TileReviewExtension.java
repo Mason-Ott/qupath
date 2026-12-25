@@ -23,7 +23,7 @@ public class TileReviewExtension implements QuPathExtension {
 		compareTab.setClosable(false);
 		tabs.getTabs().add(compareTab);
 		compare.setShowTab(() -> tabs.getSelectionModel().select(compareTab));
-		new FocusedView(qupath, tab, compareTab, review::flagSlide).install();
+		new FocusedView(qupath, tab, compareTab, review::flagSlide, review::showSlides).install();
 	}
 
 	@Override

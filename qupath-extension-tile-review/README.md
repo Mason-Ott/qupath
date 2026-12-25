@@ -39,6 +39,15 @@ colour as you move a slider; untick a result to hide its tiles. Nothing is saved
 The brightness slider needs a review made by a STAMP version that measures it. Tiles STAMP's tiler skipped as
 background have no image, so they stay dropped at any threshold.
 
+## Slide list
+
+**Slides** on the toolbar opens a table of every slide in the slides folder and the reviews folder: its patient, whether
+it has a review, how many tiles were kept and checked, how many on `to-check.csv` are left, and its flags. Search it,
+show only some (such as the flagged ones), sort by any column, and double-click a slide to open it.
+
+Patients come from `patients.csv` in the reviews folder, a table with the columns `slide_id` and `patient_id`, and
+optionally `hospital`.
+
 ## Flagging a slide
 
 **Flag slide** on the toolbar notes what is wrong with the open slide: a type, a note, a second slide (filled in when

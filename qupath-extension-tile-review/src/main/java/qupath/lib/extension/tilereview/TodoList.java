@@ -92,6 +92,11 @@ class TodoList {
 		return tiles.keySet().stream().filter(s -> !passed.contains(s) && left(s) > 0).findFirst().orElse(null);
 	}
 
+	/** How many tiles of a slide are on the list. */
+	int listed(String slide) {
+		return tiles.getOrDefault(slide, Set.of()).size();
+	}
+
 	int left(String slide) {
 		return tiles.getOrDefault(slide, Set.of()).size() - done.getOrDefault(slide, Set.of()).size();
 	}

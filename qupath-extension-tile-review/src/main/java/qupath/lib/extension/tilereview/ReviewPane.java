@@ -170,6 +170,7 @@ class ReviewPane {
 	/** The slide being opened to go on with the list, or null. */
 	private Path todoSlide;
 
+	private SlideListWindow slideList;
 	private StampRunner job;
 	/** Increased whenever another review (or none) is wanted, so that one still being read is not shown. */
 	private int loading;
@@ -620,6 +621,29 @@ class ReviewPane {
 		settingsChanged();
 	}
 
+	/** Open the window with the table of slides. */
+	void showSlides() {
+		if (slideList == null) {
+			slideList = new SlideListWindow(qupath.getStage(), this::reviewsFolder,
+					() -> slidesFolder.get().isBlank() ? null : Path.of(slidesFolder.get()), this::openFile, () -> {
+						var chosen = FileChoosers.promptForDirectory(qupath.getStage(), "Folder with the slides", null);
+						if (chosen != null)
+							slidesFolder.set(chosen.toString());
+					});
+		}
+		slideList.show();
+	}
+
+	private void openFile(Path slide) {
+		try {
+			qupath.openImage(reviewViewer(), slide.toString());
+			qupath.getStage().toFront();
+		} catch (IOException e) {
+			logger.error("Could not open {}", slide, e);
+			Dialogs.showErrorMessage("Tile review", "Could not open " + slide.getFileName() + ": " + e.getMessage());
+		}
+	}
+
 	/** Ask what is wrong with the open slide, and write it down. */
 	void flagSlide() {
 		var path = currentSlide();
@@ -655,6 +679,8 @@ class ReviewPane {
 			Flags.add(reviews, slide, new Flags.Flag(answer.type(), answer.note(), answer.other(), picture), list,
 					LocalDateTime.now());
 			Dialogs.showInfoNotification("Tile review", slide + " is flagged: " + answer.type());
+			if (slideList != null)
+				slideList.refresh();
 		} catch (IOException e) {
 			logger.error("Could not flag {}", slide, e);
 			Dialogs.showErrorMessage("Tile review", "The flag could not be saved: " + e.getMessage());
