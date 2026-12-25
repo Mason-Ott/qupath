@@ -15,9 +15,9 @@ The app is not signed, so the first time:
 - **Mac** will refuse to open it: go to **System Settings > Privacy & Security** and choose **Open Anyway**.
 
 To open a dataset that was shared with you: **File > Project > Open project...** and choose its `project.qpproj`.
-Making new tile reviews needs STAMP as well; looking at and correcting existing ones does not.
+## Only for making new reviews: installing STAMP
 
-## Installing STAMP, to make reviews
+**Not needed to open a dataset that was shared with you**: the app zip is enough for that, without git or anything else.
 
 Install it in your home folder, where the app finds it. It is a large download (several GB). No GPU is needed.
 
@@ -39,5 +39,8 @@ Linux, in a terminal:
     git clone -b feature/average-stain-target https://github.com/Mason-Ott/STAMP.git
     cd STAMP
     uv sync
+
+Without git: download https://github.com/Mason-Ott/STAMP/archive/refs/heads/feature/average-stain-target.zip, extract
+it into your home folder, rename the extracted folder to `STAMP`, and run `uv sync` in it.
 
 Then start the app and drag in a slide: its review is made by itself.
