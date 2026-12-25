@@ -85,7 +85,8 @@ class SlideListWindow {
 	 * @param export exports slides; the second argument says whether these are all of them
 	 */
 	SlideListWindow(Window owner, Supplier<Path> reviews, Supplier<Path> slides, Consumer<Path> open,
-			Runnable chooseSlides, BiConsumer<List<SlideList.Entry>, Boolean> export) {
+			Runnable chooseSlides, BiConsumer<List<SlideList.Entry>, Boolean> export,
+			Runnable duplicates) {
 		this.reviews = reviews;
 		this.slides = slides;
 
@@ -144,7 +145,9 @@ class SlideListWindow {
 		selected.setOnAction(e -> export.accept(List.copyOf(table.getSelectionModel().getSelectedItems()), false));
 		var all = new Button("Export all...");
 		all.setOnAction(e -> export.accept(List.copyOf(entries), true));
-		var top = new HBox(8, search, show, folder, again, selected, all);
+		var alike = new Button("Duplicates...");
+		alike.setOnAction(e -> duplicates.run());
+		var top = new HBox(8, search, show, folder, again, selected, all, alike);
 		top.setAlignment(Pos.CENTER_LEFT);
 		top.setPadding(new Insets(8));
 		summary.setPadding(new Insets(6, 8, 6, 8));

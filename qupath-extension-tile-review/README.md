@@ -21,7 +21,7 @@ Colour slides without an image type are set to H&E, so QuPath doesn't ask. To pr
 python scripts/export_tile_review.py --config cfg.yaml --out-dir ~/tile-reviews --all
 ```
 
-**Compare** the processed tiles with the slide below them: **Raw** shows the slide alone, **Processed** the tiles
+Under **View**, compare the processed tiles with the slide below them: **Raw** shows the slide alone, **Processed** the tiles
 over it, and **Split** the raw slide left of a line and the processed tiles right of it: drag the line or its handle.
 The `` ` `` key switches to the raw slide and back. **Fade** makes the processed tiles see-through. Sharp tile
 pictures load as you zoom in; **Stop** leaves the ones not loaded yet blurry, and **Load** goes on. **Tiles by result** has a count per result, and hides or
@@ -62,6 +62,23 @@ The whole list of issues is included only if you tick it, as it says things abou
 
 Exporting into the same folder again goes on where it stopped, replaces the tiling, and leaves the marks and notes
 there as they are. Allow about half a minute per GB from a network drive.
+
+## Finding duplicates
+
+**Duplicates...** in the slide list opens the pairs of slides that look like each other. **Search all slides** first
+describes each slide's pieces of tissue (their size and how their darkness is spread, which turning or mirroring doesn't
+change), pairs each slide with the few that look most like it, and compares those pairs as the Compare slides tab does.
+It takes hours for hundreds of slides, and goes on where it stopped. Results are kept in `duplicates.csv`, and the
+descriptions in `slide-prints.json`, in the reviews folder. Double-click a pair to compare the two slides.
+
+It finds copies and second scans reliably. It often misses other sections of the same tissue: their outlines differ too
+much for them to be paired. So a pair that isn't listed may still be of the same specimen.
+
+## Preparing ahead
+
+While a slide is open, the reviews of the next 3 slides are made in the background if they are missing or out of date:
+those on `to-check.csv` first, then the next ones by name. Change the number, or turn it off with 0, under
+**Settings**. Nothing is prepared with less than 5 GB free.
 
 ## Flagging a slide
 

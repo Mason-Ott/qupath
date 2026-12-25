@@ -100,6 +100,26 @@ class SlideList {
 		return entries;
 	}
 
+	/** A file's name without its extension. */
+	static String stem(Path file) {
+		var name = file.getFileName().toString();
+		int dot = name.lastIndexOf('.');
+		return dot > 0 ? name.substring(0, dot) : name;
+	}
+
+	/** The slide files in a folder, in the order of their names. */
+	static List<Path> slideFiles(Path folder) throws IOException {
+		if (folder == null || !Files.isDirectory(folder))
+			return List.of();
+		try (var files = Files.list(folder)) {
+			return files.filter(f -> {
+				var name = f.getFileName().toString();
+				int dot = name.lastIndexOf('.');
+				return dot > 0 && EXTENSIONS.contains(name.substring(dot).toLowerCase(Locale.ROOT));
+			}).sorted().toList();
+		}
+	}
+
 	/** The slide in its own folder, as in an exported dataset, or null. */
 	static Path own(Path folder, String name) {
 		return EXTENSIONS.stream().map(e -> folder.resolve(name + e)).filter(Files::isRegularFile).findFirst()

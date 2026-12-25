@@ -144,7 +144,8 @@ class SlideSummary {
 			}
 		}
 
-		double score = weights == 0 ? Double.NaN : 100 * weighted / weights;
+		// Slides that couldn't be lined up have only their stain colours to go on, which says nothing about the tissue
+		double score = alignment == null || weights == 0 ? Double.NaN : 100 * weighted / weights;
 		var verdict = verdict(alignment, failure, cells);
 		var scan = new ArrayList<String[]>();
 		var note = scanDetails(first, second, scan);

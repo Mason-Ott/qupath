@@ -600,4 +600,59 @@ class TestTileReview {
 		assertTrue(new SlideFolder.Marks(slides.resolve("ABC_A0002/my-work.zip")).names().contains("1_0.png"));
 	}
 
+	/** A picture of a slide with two pieces of tissue of different shapes and patterns. */
+	private static BufferedImage tissue(double turn, boolean other) {
+		var image = new BufferedImage(600, 600, BufferedImage.TYPE_INT_RGB);
+		var g = image.createGraphics();
+		g.setColor(java.awt.Color.WHITE);
+		g.fillRect(0, 0, 600, 600);
+		g.rotate(turn, 300, 300);
+		g.setColor(new java.awt.Color(200, 90, 160));
+		g.fillOval(150, 180, other ? 90 : 200, other ? 220 : 100);
+		g.fillRect(330, 320, other ? 160 : 70, other ? 40 : 90);
+		g.setColor(new java.awt.Color(90, 30, 110));
+		g.fillOval(other ? 160 : 180, other ? 320 : 210, 40, 40);
+		g.dispose();
+		return image;
+	}
+
+	@Test
+	void findsLookAlikes(@TempDir Path dir) throws IOException {
+		var one = SlidePrint.of(tissue(0, false));
+		var turned = SlidePrint.of(tissue(2.2, false));
+		var different = SlidePrint.of(tissue(0, true));
+		assertEquals(2, one.pieces().size());
+		assertTrue(one.distance(turned) < 0.15, "Turned: " + one.distance(turned));
+		assertTrue(one.distance(different) > 2 * one.distance(turned), "Different: " + one.distance(different));
+		var shortlist = DuplicateFinder.shortlist(java.util.Map.of("a", one, "b", turned, "c", different));
+		// The most alike pair comes first
+		assertEquals("a", shortlist.getFirst().slide());
+		assertEquals("b", shortlist.getFirst().other());
+
+		Files.writeString(dir.resolve(DuplicateFinder.RESULTS),
+				"slide,other,score,verdict,unlikeness\na,b,96,\"The same, or a \"\"copy\"\", by eye.\",0.010\n");
+		var result = DuplicateFinder.read(dir).getFirst();
+		assertEquals(96, result.score());
+		assertEquals("The same, or a \"copy\", by eye.", result.verdict());
+		assertEquals(0.01, result.unlikeness());
+	}
+
+	@Test
+	void preparesWhatIsMissing(@TempDir Path dir) throws IOException {
+		var reviews = Files.createDirectory(dir.resolve("reviews"));
+		var slides = Files.createDirectory(dir.resolve("slides"));
+		for (var name : List.of("b.svs", "a.svs", "c.svs", "d.svs", "notes.txt"))
+			Files.createFile(slides.resolve(name));
+		var files = SlideList.slideFiles(slides);
+		assertEquals(List.of("a", "b", "c", "d"), files.stream().map(SlideList::stem).toList());
+		// Made by hand, so never remade
+		write(Files.createDirectory(reviews.resolve("a")), 1);
+		// Of the next two, only the one without a review
+		assertEquals(List.of(slides.resolve("b.svs")), Preparer.wanted(reviews, files, "now", 2));
+		var manifest = reviews.resolve("a/manifest.json");
+		Files.writeString(manifest, Files.readString(manifest).replaceFirst("\\{", "{\"tag\": \"before\", "));
+		assertEquals(files.subList(0, 2), Preparer.wanted(reviews, files, "now", 2));
+		assertEquals(List.of(), Preparer.wanted(reviews, files, "before", 1));
+	}
+
 }

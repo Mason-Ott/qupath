@@ -24,6 +24,7 @@ import org.slf4j.LoggerFactory;
 
 import javafx.application.Platform;
 import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.IntegerProperty;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
@@ -36,6 +37,7 @@ import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ProgressBar;
 import javafx.scene.control.ScrollPane;
@@ -51,6 +53,7 @@ import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
+import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
@@ -101,6 +104,8 @@ class ReviewPane {
 	private final StringProperty slidesFolder = PathPrefs.createPersistentPreference("tileReviewSlides", "");
 	/** The list of issues to add flags to, if not the one beside the reviews. */
 	private final StringProperty issues = PathPrefs.createPersistentPreference("tileReviewIssues", "");
+	/** How many of the slides after the open one to make reviews of ahead of time. */
+	private final IntegerProperty ahead = PathPrefs.createPersistentPreference("tileReviewAhead", 3);
 	private final BooleanProperty automatic = PathPrefs.createPersistentPreference("tileReviewAutomatic", true);
 
 	private final QuPathGUI qupath;
@@ -173,7 +178,13 @@ class ReviewPane {
 	private Path todoSlide;
 
 	private SlideListWindow slideList;
+	private DuplicatesWindow duplicates;
 	private StampRunner job;
+	/** Making reviews ahead, or null. */
+	private Preparer preparer;
+	private final Label preparing = wrapped("");
+	/** The slide, what was found, and what is noted. */
+	private final Label summary = wrapped("");
 	/** Increased whenever another review (or none) is wanted, so that one still being read is not shown. */
 	private int loading;
 	private Path jobSlide;
@@ -224,8 +235,12 @@ class ReviewPane {
 
 		var open = new Button("Open slide...");
 		open.setOnAction(e -> openSlide());
-		var redo = new Button("Redo");
+		var redo = new Button("Remake review");
+		redo.setTooltip(new Tooltip("Run STAMP on this slide again. Your marks and notes are kept."));
 		redo.setOnAction(e -> make());
+		var help = new Button("?");
+		help.setTooltip(new Tooltip("Keys and clicks"));
+		help.setOnAction(e -> showShortcuts());
 		makeNow.setOnAction(e -> make());
 		findStamp.setOnAction(e -> chooseStamp());
 		findStain.setOnAction(e -> chooseStain());
@@ -289,18 +304,18 @@ class ReviewPane {
 		var next = new Button("Next");
 		next.setOnAction(e -> step(1));
 
-		controls.getChildren().setAll(
-				heading("Compare"), versions(), mineText, compareToggle(), compareText, fade, outlines, loading,
-				new Separator(),
-				heading("Tiles by result"), statusRows,
-				new Separator(),
-				thresholds,
-				heading("Only tiles with any of these"), changes,
-				new Separator(),
-				shown, new HBox(8, previous, next),
-				wrapped("Click a tile to see each step and correct it (with the Move tool)."),
-				new Separator(),
-				heading("Correct the rules"), checked, new HBox(8, check, score));
+		summary.setStyle("-fx-font-size: 1.1em;");
+		var hint = wrapped("Click a tile to see each step and correct it (with the Move tool).");
+		var tryOthers = section("Try other thresholds", "tileReviewShowThresholds", false, thresholds);
+		tryOthers.visibleProperty().bind(thresholds.visibleProperty());
+		tryOthers.managedProperty().bind(thresholds.visibleProperty());
+		controls.getChildren().setAll(summary,
+				section("View", "tileReviewShowView", true, versions(), mineText, compareToggle(), compareText, fade,
+						outlines, loading),
+				section("Filter tiles", "tileReviewShowFilter", true, statusRows,
+						heading("Only tiles with any of these"), changes, shown, new HBox(8, previous, next), hint),
+				tryOthers,
+				section("Correct the rules", "tileReviewShowCorrect", true, checked, new HBox(8, check, score)));
 		buildThresholds();
 		mine.addListener((v, o, n) -> versionChanged());
 		check.setOnAction(e -> toggleChecking());
@@ -309,8 +324,9 @@ class ReviewPane {
 		todoButton.setOnAction(e -> toggleTodo());
 		todoButton.managedProperty().bind(todoButton.visibleProperty());
 		todoBox.getChildren().setAll(heading("Tiles to check"), todoText, todoButton);
-		content.getChildren().setAll(new HBox(8, open, redo), todoBox, message, findStamp, findStain, makeNow, running,
-				controls, settings());
+		content.getChildren().setAll(new HBox(8, open, redo, help), todoBox, message, findStamp, findStain, makeNow, running,
+				controls, preparing, settings());
+		preparing.visibleProperty().bind(preparing.textProperty().isNotEmpty());
 		for (var node : content.getChildren())
 			node.managedProperty().bind(node.visibleProperty());
 		root.setFitToWidth(true);
@@ -391,8 +407,7 @@ class ReviewPane {
 		var reset = new Button("Back to the config");
 		reset.setOnAction(e -> resetThresholds());
 		var note = wrapped("Background tiles that got no image stay dropped at any threshold.");
-		thresholds.getChildren().setAll(heading("Try other thresholds"), leastText, least, cutoffText, cutoff, tried,
-				reset, note, new Separator());
+		thresholds.getChildren().setAll(leastText, least, cutoffText, cutoff, tried, reset, note);
 		for (var node : List.of(cutoffText, cutoff, thresholds))
 			node.managedProperty().bind(node.visibleProperty());
 	}
@@ -431,6 +446,7 @@ class ReviewPane {
 
 	/** Show the tiles' results again, after something they depend on changed. */
 	private void decisionsChanged() {
+		describeSummary();
 		var counts = decisions.counts();
 		statusCounts.forEach((status, label) -> label.setText(String.format("%,d", counts.getOrDefault(status, 0))));
 		int before = overlay.review.counts.getOrDefault(Corrections.KEPT, 0);
@@ -493,6 +509,132 @@ class ReviewPane {
 		return root;
 	}
 
+	/** A part of the tab that can be folded away, and stays as it was left. */
+	private static TitledPane section(String title, String preference, boolean open, Node... content) {
+		var pane = new TitledPane(title, new VBox(8, content));
+		BooleanProperty expanded = PathPrefs.createPersistentPreference(preference, open);
+		pane.setAnimated(false);
+		pane.setExpanded(expanded.get());
+		pane.expandedProperty().addListener((v, o, n) -> expanded.set(n));
+		return pane;
+	}
+
+	private void showShortcuts() {
+		var keys = new String[][] {
+				{"On the slide", ""},
+				{"Click a tile (Move tool)", "See each step and correct it"},
+				{"`", "Switch between the raw slide and the processed tiles"},
+				{"X", "Switch between the rules' result and yours"},
+				{"In the tile window", ""},
+				{"Left, right", "Change the picture"},
+				{"Up, down", "Previous and next tile"},
+				{"Enter or M", "The marks are right: next tile"},
+				{"Backspace", "Back to the last tile"},
+				{"N, R", "Mark as not tissue, or as blood"},
+				{"W, P, E, H", "Wand, pen, eraser, move"},
+				{"Ctrl + scroll", "Size of the tool"},
+				{"Ctrl + Z", "Undo"},
+				{"Space (hold)", "See the raw tile"},
+				{"+, -, 0", "Zoom in, out, or show the whole tile"}};
+		var grid = new GridPane();
+		grid.setHgap(16);
+		grid.setVgap(6);
+		int row = 0;
+		for (var key : keys) {
+			if (key[1].isEmpty())
+				grid.add(heading(key[0]), 0, row++, 2, 1);
+			else
+				grid.addRow(row++, new Label(key[0]), new Label(key[1]));
+		}
+		grid.setPadding(new Insets(12));
+		var stage = new Stage();
+		stage.initOwner(qupath.getStage());
+		stage.setTitle("Keys and clicks");
+		stage.setScene(new Scene(grid));
+		stage.show();
+	}
+
+	/** The slide, how many tiles are kept and checked, and what is flagged. */
+	private void describeSummary() {
+		var slide = currentSlide();
+		if (overlay == null || decisions == null || slide == null)
+			return;
+		var name = nameWithoutExtension(slide);
+		var text = String.format("%s\n%,d of %,d tiles kept", name,
+				decisions.counts().getOrDefault(Corrections.KEPT, 0), overlay.review.tiles.size());
+		if (corrections != null && corrections.count() > 0)
+			text += String.format(" · %,d checked", corrections.count());
+		try {
+			var flags = Flags.noted(reviewsFolder(), name);
+			if (!flags.isEmpty())
+				text += "\nFlagged: " + String.join(", ", flags);
+		} catch (IOException e) {
+			logger.debug("Could not read the notes of {}", name, e);
+		}
+		summary.setText(text);
+	}
+
+	private void stopPreparing() {
+		if (preparer != null)
+			preparer.stop();
+		preparer = null;
+		preparing.setText("");
+	}
+
+	/** Make the reviews of the next few slides that lack one, in the background. */
+	private void prepareAhead() {
+		int most = ahead.get();
+		var slide = currentSlide();
+		// Not in a dataset from someone else, whose slides have their reviews
+		if (most <= 0 || !automatic.get() || preparer != null || job != null || slide == null || datasetFolder() != null)
+			return;
+		var setup = setup();
+		if (setup == null)
+			return;
+		var reviews = reviewsFolder();
+		var listed = todo;
+		var run = new Preparer();
+		preparer = run;
+		Thread.ofPlatform().name("tile-review-ahead").daemon().start(() -> {
+			try {
+				var next = new ArrayList<Path>();
+				// The slides on the list of tiles to check come first
+				if (listed != null) {
+					for (var name : listed.open()) {
+						var file = findSlide(name);
+						if (file != null && !file.equals(slide))
+							next.add(file);
+					}
+				}
+				SlideList.slideFiles(slide.getParent()).stream()
+						.filter(f -> f.getFileName().toString().compareTo(slide.getFileName().toString()) > 0)
+						.filter(f -> !next.contains(f) && f.toFile().length() > 0)
+						.forEach(next::add);
+				var tag = setup.tag();
+				var wanted = Preparer.wanted(reviews, next, tag, most);
+				run.run(setup, reviews, wanted, tag,
+						done -> Platform.runLater(() -> {
+							if (preparer == run)
+								preparing.setText(String.format("Preparing the next slides: %d of %d done.", done,
+										wanted.size()));
+						}),
+						made -> Platform.runLater(() -> {
+							// Opened while it was being made
+							if (made.equals(currentSlide()) && overlay == null && job == null)
+								load(false);
+						}));
+			} catch (IOException | RuntimeException e) {
+				logger.warn("Could not prepare the next slides", e);
+			}
+			Platform.runLater(() -> {
+				if (preparer != run)
+					return;
+				preparer = null;
+				preparing.setText("");
+			});
+		});
+	}
+
 	private static Label heading(String text) {
 		var label = new Label(text);
 		label.setStyle("-fx-font-weight: bold;");
@@ -532,7 +674,18 @@ class ReviewPane {
 		convert.setTooltip(new Tooltip("Put each slide's tiling and marks together in one folder, as two files: "
 				+ SlideFolder.TILING + " and " + SlideFolder.WORK + ". The old marks are kept too."));
 		convert.setOnAction(e -> convertReviews(convert));
-		var pane = new TitledPane("Settings", new VBox(8, auto, settingsText,
+		var count = new ComboBox<Integer>();
+		count.getItems().setAll(0, 1, 3, 5, 10);
+		count.setValue(ahead.get());
+		count.valueProperty().addListener((v, o, n) -> {
+			ahead.set(n);
+			stopPreparing();
+			if (overlay != null)
+				prepareAhead();
+		});
+		var countRow = new HBox(8, new Label("Prepare the next"), count, new Label("slides ahead"));
+		countRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+		var pane = new TitledPane("Settings", new VBox(8, auto, countRow, settingsText,
 				new HBox(8, stamp, file), new HBox(8, stain, reviews), new HBox(8, list, convert)));
 		pane.setExpanded(false);
 		pane.expandedProperty().addListener((v, o, n) -> describeSettings());
@@ -641,6 +794,22 @@ class ReviewPane {
 		return Flags.list(reviewsFolder(), datasetFolder() != null ? "" : issues.get());
 	}
 
+	/** Open the window with the slides that look like each other. */
+	void showDuplicates() {
+		if (duplicates == null) {
+			duplicates = new DuplicatesWindow(qupath.getStage(), this::reviewsFolder,
+					() -> slidesFolder.get().isBlank() ? null : Path.of(slidesFolder.get()), (first, second) -> {
+						if (slides.isActive())
+							slides.stop(true);
+						openFile(first);
+						var viewer = reviewViewer();
+						if (viewer != null && viewer.getImageData() != null)
+							slides.start(viewer, second);
+					});
+		}
+		duplicates.show();
+	}
+
 	/** Open the window with the table of slides. */
 	void showSlides() {
 		if (slideList == null) {
@@ -649,7 +818,7 @@ class ReviewPane {
 						var chosen = FileChoosers.promptForDirectory(qupath.getStage(), "Folder with the slides", null);
 						if (chosen != null)
 							slidesFolder.set(chosen.toString());
-					}, this::exportDataset);
+					}, this::exportDataset, this::showDuplicates);
 		}
 		slideList.show();
 	}
@@ -772,6 +941,7 @@ class ReviewPane {
 			Flags.add(reviews, slide, new Flags.Flag(answer.type(), answer.note(), answer.other(), picture), list,
 					LocalDateTime.now());
 			Dialogs.showInfoNotification("Tile review", slide + " is flagged: " + answer.type());
+			describeSummary();
 			if (slideList != null)
 				slideList.refresh();
 		} catch (IOException e) {
@@ -815,6 +985,7 @@ class ReviewPane {
 		todo = null;
 		todoTime = null;
 		stopJob();
+		stopPreparing();
 		load();
 	}
 
@@ -981,7 +1152,9 @@ class ReviewPane {
 		cutoffText.setVisible(!review.cutoffs.isEmpty());
 		resetThresholds();
 		readCorrected();
+		describeSummary();
 		showTab.run();
+		prepareAhead();
 		if (slide.equals(todoSlide)) {
 			todoSlide = null;
 			startTodo();
@@ -1016,6 +1189,12 @@ class ReviewPane {
 		stopJob();
 		unload();
 		showTab.run();
+		if (preparer != null && slide.equals(preparer.current())) {
+			show("The review of this slide is being prepared, and is shown when it is ready.");
+			return;
+		}
+		// The open slide comes first
+		stopPreparing();
 		var setup = setup();
 		if (setup == null) {
 			show("STAMP was not found on this computer. It makes the review.", findStamp);

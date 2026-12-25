@@ -87,6 +87,11 @@ class TodoList {
 		passed.add(slide);
 	}
 
+	/** The slides with tiles left to do, in the order of the list. */
+	List<String> open() {
+		return tiles.keySet().stream().filter(s -> left(s) > 0).toList();
+	}
+
 	/** The first slide with tiles left to do, or null. */
 	String nextSlide() {
 		return tiles.keySet().stream().filter(s -> !passed.contains(s) && left(s) > 0).findFirst().orElse(null);
