@@ -8,7 +8,7 @@ A review is made again when the preprocessing code or the config has changed sin
 
 The first start after a build is a few seconds slower, because it saves what makes later starts faster.
 
-It looks for the STAMP repository (installed with `uv sync`) in and next to your home folder and QuPath's
+It looks for the STAMP repository (installed with `uv sync --extra stain`) in and next to your home folder and QuPath's
 folder, and uses its `docs/tile-quality-config.yaml`. Under **Settings** you can choose another STAMP folder,
 config, stain reference image, or place for the reviews (`~/tile-reviews`), or stop reviews being made by
 themselves. If the config's stain reference isn't on this computer, the tiles are shown without stain

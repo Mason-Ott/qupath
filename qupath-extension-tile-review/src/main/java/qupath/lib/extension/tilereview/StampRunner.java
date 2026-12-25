@@ -16,6 +16,7 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import org.slf4j.Logger;
@@ -90,7 +91,47 @@ class StampRunner {
 			if (children != null)
 				Stream.of(children).sorted().forEach(c -> candidates.add(c.toPath().resolve("STAMP")));
 		}
-		return candidates.stream().filter(StampRunner::isStamp).findFirst().orElse(null);
+		var found = candidates.stream().filter(StampRunner::isStamp).toList();
+		// With more than one copy, take one that can also normalise the stain
+		return found.stream().filter(StampRunner::hasStainTools).findFirst()
+				.orElse(found.isEmpty() ? null : found.getFirst());
+	}
+
+	private static boolean hasStainTools(Path stamp) {
+		var lib = stamp.resolve(GeneralTools.isWindows() ? ".venv/Lib" : ".venv/lib");
+		try (Stream<Path> files = Files.walk(lib, 3)) {
+			return files.anyMatch(p -> p.endsWith("site-packages/torchstain"));
+		} catch (IOException e) {
+			return false;
+		}
+	}
+
+	private static final Pattern MISSING = Pattern.compile("No module named '([\\w-]+)|needs (torchstain)");
+
+	/**
+	 * Say in plain words why STAMP failed.
+	 *
+	 * @param stamp the STAMP repository that was run
+	 * @param output the last lines it wrote
+	 */
+	static String explain(Path stamp, String output) {
+		var missing = MISSING.matcher(output);
+		if (missing.find()) {
+			var module = missing.group(1) != null ? missing.group(1) : missing.group(2);
+			return "STAMP is not fully installed on this computer: \"" + module + "\" is missing.\n\n"
+					+ "To install it, run this in " + stamp + ":\n\n"
+					+ "uv sync --inexact" + ("torchstain".equals(module) ? " --extra stain" : "") + "\n\n"
+					+ "Then make the review again.";
+		}
+		// STAMP writes "<slide>: failed: <reason>"; otherwise the last line says the most
+		var lines = output.strip().split("\n");
+		var reason = lines[lines.length - 1];
+		for (var line : lines) {
+			int start = line.indexOf(": failed: ");
+			if (start >= 0)
+				reason = line.substring(start + ": failed: ".length());
+		}
+		return "STAMP could not process this slide:\n" + reason.strip() + "\n\nThe log has more (View > Show log).";
 	}
 
 	static Path defaultConfig(Path stamp) {
@@ -135,7 +176,11 @@ class StampRunner {
 		}
 		try {
 			int exit = process.waitFor();
-			return exit == 0 || cancelled ? null : String.join("\n", last);
+			if (exit == 0 || cancelled)
+				return null;
+			var output = String.join("\n", last);
+			logger.warn("STAMP failed:\n{}", output);
+			return output;
 		} catch (InterruptedException e) {
 			cancel();
 			Thread.currentThread().interrupt();

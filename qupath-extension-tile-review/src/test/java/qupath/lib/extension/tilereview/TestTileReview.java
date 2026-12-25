@@ -657,4 +657,15 @@ class TestTileReview {
 		assertEquals(List.of(), Preparer.wanted(reviews, files, "before", 1));
 	}
 
+	@Test
+	void stampFailuresAreExplained() {
+		var stamp = java.nio.file.Path.of("STAMP");
+		var missing = StampRunner.explain(stamp,
+				"a.svs: failed: ModuleNotFoundError: No module named 'torchstain'\n1 slides failed: a.svs");
+		org.junit.jupiter.api.Assertions.assertTrue(missing.contains("uv sync --inexact --extra stain"), missing);
+		var other = StampRunner.explain(stamp, "a warning\na.svs: failed: ValueError: no tissue\n1 slides failed: a.svs");
+		org.junit.jupiter.api.Assertions.assertTrue(other.contains("\nValueError: no tissue\n"), other);
+		org.junit.jupiter.api.Assertions.assertFalse(other.contains("a warning"), other);
+	}
+
 }

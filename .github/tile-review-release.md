@@ -28,7 +28,7 @@ Windows, in PowerShell (close it and open it again after the first two lines):
     cd $HOME
     git clone -b feature/average-stain-target https://github.com/Mason-Ott/STAMP.git
     cd STAMP
-    uv sync
+    uv sync --extra stain
 
 Linux, in a terminal:
 
@@ -38,9 +38,9 @@ Linux, in a terminal:
     cd ~
     git clone -b feature/average-stain-target https://github.com/Mason-Ott/STAMP.git
     cd STAMP
-    uv sync
+    uv sync --extra stain
 
 Without git: download https://github.com/Mason-Ott/STAMP/archive/refs/heads/feature/average-stain-target.zip, extract
-it into your home folder, rename the extracted folder to `STAMP`, and run `uv sync` in it.
+it into your home folder, rename the extracted folder to `STAMP`, and run `uv sync --extra stain` in it.
 
 Then start the app and drag in a slide: its review is made by itself.

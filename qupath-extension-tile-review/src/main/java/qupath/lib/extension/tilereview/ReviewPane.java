@@ -1225,7 +1225,7 @@ class ReviewPane {
 				if (problem == null)
 					load(false);
 				else
-					show("STAMP could not process this slide:\n" + problem, makeNow);
+					show(StampRunner.explain(setup.stamp(), problem), makeNow);
 			});
 		});
 	}
