@@ -349,6 +349,11 @@ class SlideCompare {
 	}
 
 	/** The viewer with the slide the other is compared with, or null. */
+	/** The viewer with the slide opened to compare, or null. */
+	QuPathViewer second() {
+		return second;
+	}
+
 	QuPathViewer first() {
 		return first;
 	}

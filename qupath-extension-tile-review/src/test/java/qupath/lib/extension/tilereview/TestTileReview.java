@@ -467,4 +467,27 @@ class TestTileReview {
 		assertArrayEquals(before, Files.readAllBytes(work));
 	}
 
+	@Test
+	void flags(@TempDir Path reviews) throws IOException {
+		var list = reviews.resolve(Flags.LIST);
+		Files.writeString(list, "# Issues\n\nIntro.\n\n## Out of focus\n\n- A0001\n  - blurred\n\n## Other\n\n- A0009\n");
+		assertEquals(list, Flags.list(reviews, ""));
+		assertEquals(List.of("Out of focus", "Other"), Flags.types(list));
+		var when = java.time.LocalDateTime.of(2026, 1, 2, 3, 4, 5);
+		var flag = new Flags.Flag("Out of focus", "very soft", "ABC_A0003", new byte[] {1});
+		Flags.add(reviews, "ABC_A0002", flag, list, when);
+		assertEquals("# Issues\n\nIntro.\n\n## Out of focus\n\n- A0001\n  - blurred\n"
+				+ "- A0002 and A0003 (flagged 2 Jan 2026)\n  - very soft\n"
+				+ "  - Picture: ABC_A0002/pictures/2026-01-02_03-04-05.png\n\n## Other\n\n- A0009\n",
+				Files.readString(list));
+		assertEquals(List.of("Out of focus"), Flags.noted(reviews, "ABC_A0002"));
+		assertTrue(Files.exists(reviews.resolve("ABC_A0002/pictures/2026-01-02_03-04-05.png")));
+		// A type the list doesn't have yet gets its own heading
+		Flags.add(reviews, "ABC_A0002", new Flags.Flag("Torn", "", "", null), list, when);
+		assertTrue(Files.readString(list).endsWith("## Torn\n\n- A0002 (flagged 2 Jan 2026)\n"));
+		assertEquals(List.of("Out of focus", "Torn"), Flags.noted(reviews, "ABC_A0002"));
+		// A folder with only notes is not a review
+		assertFalse(SlideFolder.hasReview(reviews.resolve("ABC_A0002")));
+	}
+
 }

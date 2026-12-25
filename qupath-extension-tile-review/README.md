@@ -39,6 +39,14 @@ colour as you move a slider; untick a result to hide its tiles. Nothing is saved
 The brightness slider needs a review made by a STAMP version that measures it. Tiles STAMP's tiler skipped as
 background have no image, so they stay dropped at any threshold.
 
+## Flagging a slide
+
+**Flag slide** on the toolbar notes what is wrong with the open slide: a type, a note, a second slide (filled in when
+comparing) and a picture of the view. It is written to `notes.md` in the slide's folder, and under the type's heading in
+`ISSUES_BY_TYPE.md` if that file is in or beside the reviews folder, or chosen with **Settings > Issues list...**. The
+types offered are that file's `##` headings. The list as it was before the last flag is kept in
+`ISSUES_BY_TYPE.md.bak`.
+
 ## Slide folders
 
 Each slide has one folder in the reviews folder, with its latest tiling in `tiling.zip`, replaced each time the

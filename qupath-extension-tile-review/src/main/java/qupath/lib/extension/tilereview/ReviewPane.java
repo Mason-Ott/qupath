@@ -1,10 +1,12 @@
 package qupath.lib.extension.tilereview;
 
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -12,6 +14,8 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+
+import javax.imageio.ImageIO;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,6 +26,7 @@ import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.StringProperty;
+import javafx.embed.swing.SwingFXUtils;
 import javafx.event.EventHandler;
 import javafx.geometry.Insets;
 import javafx.scene.Cursor;
@@ -92,6 +97,8 @@ class ReviewPane {
 	private final StringProperty stainReference = PathPrefs.createPersistentPreference("tileReviewStain", "");
 	/** Where the last slide was, to find the others of the to-do list. */
 	private final StringProperty slidesFolder = PathPrefs.createPersistentPreference("tileReviewSlides", "");
+	/** The list of issues to add flags to, if not the one beside the reviews. */
+	private final StringProperty issues = PathPrefs.createPersistentPreference("tileReviewIssues", "");
 	private final BooleanProperty automatic = PathPrefs.createPersistentPreference("tileReviewAutomatic", true);
 
 	private final QuPathGUI qupath;
@@ -505,12 +512,23 @@ class ReviewPane {
 		stain.setOnAction(e -> chooseStain());
 		var reviews = new Button("Reviews folder...");
 		reviews.setOnAction(e -> chooseFolder());
+		var list = new Button("Issues list...");
+		list.setTooltip(new Tooltip("The list that flagged slides are added to. Without one chosen: " + Flags.LIST
+				+ " in or beside the reviews folder."));
+		list.setOnAction(e -> {
+			var chosen = FileChoosers.promptForFile(qupath.getStage(), "List of issues",
+					FileChoosers.createExtensionFilter("Markdown", "*.md"));
+			if (chosen != null) {
+				issues.set(chosen.toString());
+				describeSettings();
+			}
+		});
 		var convert = new Button("Make slide folders");
 		convert.setTooltip(new Tooltip("Put each slide's tiling and marks together in one folder, as two files: "
 				+ SlideFolder.TILING + " and " + SlideFolder.WORK + ". The old marks are kept too."));
 		convert.setOnAction(e -> convertReviews(convert));
 		var pane = new TitledPane("Settings", new VBox(8, auto, settingsText,
-				new HBox(8, stamp, file), new HBox(8, stain, reviews), convert));
+				new HBox(8, stamp, file), new HBox(8, stain, reviews), new HBox(8, list, convert)));
 		pane.setExpanded(false);
 		pane.expandedProperty().addListener((v, o, n) -> describeSettings());
 		return pane;
@@ -523,7 +541,9 @@ class ReviewPane {
 				wrapped("Config: " + (setup == null ? "-" : setup.config())),
 				wrapped("Stain reference: " + (setup == null || setup.stainReference() == null
 						? "from the config" : setup.stainReference())),
-				wrapped("Reviews: " + reviewsFolder()));
+				wrapped("Reviews: " + reviewsFolder()),
+				wrapped("Issues list: " + (Flags.list(reviewsFolder(), issues.get()) == null ? "none, notes only"
+						: Flags.list(reviewsFolder(), issues.get()))));
 	}
 
 	private Path reviewsFolder() {
@@ -598,6 +618,47 @@ class ReviewPane {
 			path = path.getParent();
 		folder.set(path.toString());
 		settingsChanged();
+	}
+
+	/** Ask what is wrong with the open slide, and write it down. */
+	void flagSlide() {
+		var path = currentSlide();
+		if (path == null) {
+			Dialogs.showInfoNotification("Tile review", "Open a slide to flag it.");
+			return;
+		}
+		var slide = nameWithoutExtension(path);
+		var second = slides.isActive() ? slides.second() : null;
+		var other = "";
+		if (second != null && second.getImageData() != null) {
+			var uris = second.getImageData().getServer().getURIs();
+			var file = uris.isEmpty() ? null : GeneralTools.toPath(uris.iterator().next());
+			other = file == null ? "" : nameWithoutExtension(file);
+		}
+		try {
+			// Taken before the dialog covers the slide
+			var view = qupath.getViewerManager().getRegion().snapshot(null, null);
+			var reviews = reviewsFolder();
+			var list = Flags.list(reviews, issues.get());
+			var answer = FlagDialog.ask(qupath.getStage(), slide, other, Flags.types(list), Flags.noted(reviews, slide),
+					"Written to " + slide + "/" + Flags.NOTES
+							+ (list == null ? ". No list of issues was found: choose one under Settings."
+									: " and " + list.getFileName()));
+			if (answer == null)
+				return;
+			byte[] picture = null;
+			if (answer.withPicture()) {
+				var bytes = new ByteArrayOutputStream();
+				ImageIO.write(SwingFXUtils.fromFXImage(view, null), "png", bytes);
+				picture = bytes.toByteArray();
+			}
+			Flags.add(reviews, slide, new Flags.Flag(answer.type(), answer.note(), answer.other(), picture), list,
+					LocalDateTime.now());
+			Dialogs.showInfoNotification("Tile review", slide + " is flagged: " + answer.type());
+		} catch (IOException e) {
+			logger.error("Could not flag {}", slide, e);
+			Dialogs.showErrorMessage("Tile review", "The flag could not be saved: " + e.getMessage());
+		}
 	}
 
 	/** Turn reviews and marks of the old layout into slide folders, in the background. */

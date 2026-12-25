@@ -43,10 +43,12 @@ class FocusedView {
 	private final List<Tab> qupathTabs = new ArrayList<>();
 	/** The toolbar's actions that are kept in the focused view. */
 	private final Set<Action> viewing;
+	private final Runnable flag;
 	/** Set while this changes the toolbar, so that its own changes aren't taken as QuPath's. */
 	private boolean changing;
 
-	FocusedView(QuPathGUI qupath, Tab review, Tab compare) {
+	FocusedView(QuPathGUI qupath, Tab review, Tab compare, Runnable flag) {
+		this.flag = flag;
 		this.qupath = qupath;
 		this.review = review;
 		this.compare = compare;
@@ -73,11 +75,14 @@ class FocusedView {
 			var compareButton = new Button("Compare");
 			compareButton.setTooltip(new Tooltip("Open the Compare slides tab: two slides side by side, lined up"));
 			compareButton.setOnAction(e -> show(compare));
-			for (var button : List.of(reviewButton, compareButton)) {
+			var flagButton = new Button("Flag slide");
+			flagButton.setTooltip(new Tooltip("Note an issue with the open slide"));
+			flagButton.setOnAction(e -> flag.run());
+			for (var button : List.of(reviewButton, compareButton, flagButton)) {
 				button.setFocusTraversable(false);
 				button.setStyle("-fx-font-weight: bold;");
 			}
-			var mine = new HBox(4, reviewButton, compareButton, new Separator(javafx.geometry.Orientation.VERTICAL));
+			var mine = new HBox(4, reviewButton, compareButton, flagButton, new Separator(javafx.geometry.Orientation.VERTICAL));
 			mine.setAlignment(Pos.CENTER_LEFT);
 			mine.getProperties().put(MINE, true);
 
