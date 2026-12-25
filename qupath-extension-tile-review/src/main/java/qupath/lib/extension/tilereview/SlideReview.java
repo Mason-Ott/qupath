@@ -3,6 +3,7 @@ package qupath.lib.extension.tilereview;
 import java.awt.image.BufferedImage;
 import java.io.Closeable;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -53,57 +54,90 @@ class SlideReview implements Closeable {
 	final BufferedImage overview;
 
 	private final ReviewTile[] grid;
+	/** The same file in a {@link SlideFolder}, where their names start with a folder. */
 	private final ZipFile finals;
 	private final ZipFile masks;
+	private final String finalsFolder;
+	private final String masksFolder;
 
 	SlideReview(Path folder) throws IOException {
 		this.folder = folder;
-		var manifest = new Gson().fromJson(Files.readString(folder.resolve("manifest.json")), JsonObject.class);
-		int format = manifest.get("format").getAsInt();
-		if (format != FORMAT)
-			throw new IOException("Review format " + format + " is not supported (expected " + FORMAT + ")");
-		slide = manifest.get("slide").getAsString();
-		tag = manifest.has("tag") ? manifest.get("tag").getAsString() : "";
-		if (manifest.has("warnings"))
-			manifest.getAsJsonArray("warnings").forEach(w -> warnings.add(w.getAsString()));
-		width = manifest.get("width").getAsInt();
-		height = manifest.get("height").getAsInt();
-		tilePx = manifest.get("tile_px").getAsInt();
-		columns = manifest.get("columns").getAsInt();
-		rows = manifest.get("rows").getAsInt();
-		filters = manifest.getAsJsonObject("filters");
-		stain = manifest.getAsJsonObject("stain");
-		if (manifest.has("cutoffs"))
-			manifest.getAsJsonArray("cutoffs").forEach(c -> cutoffs.add(c.getAsInt()));
-		if (manifest.has("otherwise"))
-			manifest.getAsJsonArray("otherwise").forEach(r -> otherwise.add(r.getAsString()));
-		recolour = manifest.has("recolour") && manifest.get("recolour").isJsonArray()
-				? new Gson().fromJson(manifest.get("recolour"), double[][].class) : null;
-
-		grid = new ReviewTile[columns * rows];
-		tiles = readTiles(folder.resolve("tiles.csv"));
-		for (var tile : tiles) {
-			grid[tile.row() * columns + tile.col()] = tile;
-			counts.merge(tile.status(), 1, Integer::sum);
-		}
-		overview = toRGB(ImageIO.read(folder.resolve("overview.png").toFile()));
-		finals = new ZipFile(folder.resolve("final.zip").toFile());
+		// Loose files are newer than a packed tiling: they are what STAMP has just written
+		boolean packed = !Files.exists(folder.resolve("manifest.json"))
+				&& Files.exists(folder.resolve(SlideFolder.TILING));
+		finalsFolder = packed ? "final/" : "";
+		masksFolder = packed ? "masks/" : "";
+		var tiling = packed ? new ZipFile(folder.resolve(SlideFolder.TILING).toFile()) : null;
+		boolean opened = false;
 		try {
-			masks = new ZipFile(folder.resolve("masks.zip").toFile());
-		} catch (IOException e) {
-			finals.close();
-			throw e;
+			var manifest = new Gson().fromJson(text(tiling, "manifest.json"), JsonObject.class);
+			int format = manifest.get("format").getAsInt();
+			if (format != FORMAT)
+				throw new IOException("Review format " + format + " is not supported (expected " + FORMAT + ")");
+			slide = manifest.get("slide").getAsString();
+			tag = manifest.has("tag") ? manifest.get("tag").getAsString() : "";
+			if (manifest.has("warnings"))
+				manifest.getAsJsonArray("warnings").forEach(w -> warnings.add(w.getAsString()));
+			width = manifest.get("width").getAsInt();
+			height = manifest.get("height").getAsInt();
+			tilePx = manifest.get("tile_px").getAsInt();
+			columns = manifest.get("columns").getAsInt();
+			rows = manifest.get("rows").getAsInt();
+			filters = manifest.getAsJsonObject("filters");
+			stain = manifest.getAsJsonObject("stain");
+			if (manifest.has("cutoffs"))
+				manifest.getAsJsonArray("cutoffs").forEach(c -> cutoffs.add(c.getAsInt()));
+			if (manifest.has("otherwise"))
+				manifest.getAsJsonArray("otherwise").forEach(r -> otherwise.add(r.getAsString()));
+			recolour = manifest.has("recolour") && manifest.get("recolour").isJsonArray()
+					? new Gson().fromJson(manifest.get("recolour"), double[][].class) : null;
+
+			grid = new ReviewTile[columns * rows];
+			tiles = readTiles(text(tiling, "tiles.csv").lines().toList());
+			for (var tile : tiles) {
+				grid[tile.row() * columns + tile.col()] = tile;
+				counts.merge(tile.status(), 1, Integer::sum);
+			}
+			if (packed) {
+				overview = toRGB(read(tiling, "overview.png"));
+				finals = tiling;
+				masks = tiling;
+			} else {
+				overview = toRGB(ImageIO.read(folder.resolve("overview.png").toFile()));
+				finals = new ZipFile(folder.resolve("final.zip").toFile());
+				try {
+					masks = new ZipFile(folder.resolve("masks.zip").toFile());
+				} catch (IOException e) {
+					finals.close();
+					throw e;
+				}
+			}
+			opened = true;
+		} finally {
+			if (!opened && tiling != null)
+				tiling.close();
 		}
 	}
 
-	private static List<ReviewTile> readTiles(Path csv) throws IOException {
-		var lines = Files.readAllLines(csv);
+	/** A text file of the review, from the packed tiling or else from the folder. */
+	private String text(ZipFile tiling, String name) throws IOException {
+		if (tiling == null)
+			return Files.readString(folder.resolve(name));
+		var entry = tiling.getEntry(name);
+		if (entry == null)
+			throw new IOException(name + " is missing from " + tiling.getName());
+		try (var stream = tiling.getInputStream(entry)) {
+			return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+		}
+	}
+
+	private List<ReviewTile> readTiles(List<String> lines) throws IOException {
 		var header = lines.getFirst().split(",", -1);
 		var tiles = new ArrayList<ReviewTile>(lines.size());
 		for (var line : lines.subList(1, lines.size())) {
 			var cells = line.split(",", -1);
 			if (cells.length != header.length)
-				throw new IOException("Unexpected row in " + csv + ": " + line);
+				throw new IOException("Unexpected row in the tiles of " + folder + ": " + line);
 			var values = new HashMap<String, Double>();
 			for (int i = 5; i < cells.length; i++) {
 				// STAMP writes nan for what it can't measure, such as the sharpness of an almost empty tile
@@ -132,12 +166,12 @@ class SlideReview implements Closeable {
 
 	/** The tile as the model gets it. Safe to call from any thread. */
 	BufferedImage readFinal(ReviewTile tile) throws IOException {
-		return toRGB(read(finals, tile.key() + ".jpg"));
+		return toRGB(read(finals, finalsFolder + tile.key() + ".jpg"));
 	}
 
 	/** One byte per pixel: the sum of {@link #INK}, {@link #RBC} and {@link #GLASS}. */
 	BufferedImage readMask(ReviewTile tile) throws IOException {
-		return read(masks, tile.key() + ".png");
+		return read(masks, masksFolder + tile.key() + ".png");
 	}
 
 	private static BufferedImage read(ZipFile zip, String name) throws IOException {

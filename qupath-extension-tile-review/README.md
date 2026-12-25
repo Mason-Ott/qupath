@@ -39,6 +39,16 @@ colour as you move a slider; untick a result to hide its tiles. Nothing is saved
 The brightness slider needs a review made by a STAMP version that measures it. Tiles STAMP's tiler skipped as
 background have no image, so they stay dropped at any threshold.
 
+## Slide folders
+
+Each slide has one folder in the reviews folder, with its latest tiling in `tiling.zip`, replaced each time the
+review is made again, and your marks in `my-work.zip`, which a new review never touches. `my-work.previous.zip` holds the
+marks as they were before the last round of changes: rename it to `my-work.zip` to undo them.
+
+Reviews made before this, or by the export script, are five loose files with the marks in `corrections/`. They are
+still read. **Settings > Make slide folders** turns them into slide folders, keeping the old marks in
+`corrections-before-converting/`.
+
 ## Correcting the rules
 
 In the tile window, correct what is **marked**; there is no need to say whether to keep the tile. Mark ink, folds
@@ -71,8 +81,8 @@ of the slide opened last. Stop at any time: it goes on where you left off.
 - **Fixing**: drawing starts with **Fix the marks…**, or a tool key (`N`, `R`, `W`, `P`, `E`), so a click on the
   picture never changes the marks by mistake. Once you draw, the marks are outlined on every view.
 
-Everything is saved at once, in `corrections/` in the reviews folder. Making a review again doesn't change it. Back
-this folder up: unlike the reviews, it can't be made again.
+Everything is saved at once, in the slide's `my-work.zip` (or `corrections/` in the old layout). Back the marks up:
+unlike the reviews, they can't be made again.
 
 **Check random tiles** goes through a few tiles that were kept and a few with too little tissue.
 **Score the rules** reports how often the rules are wrong on all corrected slides. Its rates use only the random

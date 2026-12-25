@@ -11,6 +11,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.function.Consumer;
@@ -146,11 +147,20 @@ class StampRunner {
 		var script = stamp.resolve(SCORE_SCRIPT);
 		if (!Files.isRegularFile(script))
 			return "This STAMP folder has no " + SCORE_SCRIPT + ": pull the latest version.";
-		var process = new ProcessBuilder(python(stamp).toString(), script.toString(), "--reviews", reviews.toString())
-				.directory(stamp.toFile()).redirectErrorStream(true).start();
-		var text = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-		process.waitFor();
-		return text;
+		// The script reads loose files, not slide folders
+		var copy = Files.createTempDirectory("tile-review-score");
+		try {
+			SlideFolder.unpackForScoring(reviews, copy);
+			var process = new ProcessBuilder(python(stamp).toString(), script.toString(), "--reviews", copy.toString())
+					.directory(stamp.toFile()).redirectErrorStream(true).start();
+			var text = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+			process.waitFor();
+			return text.replace(copy.toString(), reviews.toString());
+		} finally {
+			try (Stream<Path> files = Files.walk(copy)) {
+				files.sorted(Comparator.reverseOrder()).forEach(f -> f.toFile().delete());
+			}
+		}
 	}
 
 	synchronized void cancel() {

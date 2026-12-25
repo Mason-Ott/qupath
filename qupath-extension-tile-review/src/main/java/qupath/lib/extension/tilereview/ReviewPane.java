@@ -505,8 +505,12 @@ class ReviewPane {
 		stain.setOnAction(e -> chooseStain());
 		var reviews = new Button("Reviews folder...");
 		reviews.setOnAction(e -> chooseFolder());
+		var convert = new Button("Make slide folders");
+		convert.setTooltip(new Tooltip("Put each slide's tiling and marks together in one folder, as two files: "
+				+ SlideFolder.TILING + " and " + SlideFolder.WORK + ". The old marks are kept too."));
+		convert.setOnAction(e -> convertReviews(convert));
 		var pane = new TitledPane("Settings", new VBox(8, auto, settingsText,
-				new HBox(8, stamp, file), new HBox(8, stain, reviews)));
+				new HBox(8, stamp, file), new HBox(8, stain, reviews), convert));
 		pane.setExpanded(false);
 		pane.expandedProperty().addListener((v, o, n) -> describeSettings());
 		return pane;
@@ -590,10 +594,40 @@ class ReviewPane {
 			return;
 		// The folder of a single slide works too
 		var path = chosen.toPath();
-		if (Files.exists(path.resolve("manifest.json")) && path.getParent() != null)
+		if (SlideFolder.hasReview(path) && path.getParent() != null)
 			path = path.getParent();
 		folder.set(path.toString());
 		settingsChanged();
+	}
+
+	/** Turn reviews and marks of the old layout into slide folders, in the background. */
+	private void convertReviews(Button button) {
+		if (job != null) {
+			show("Wait until the review being made is done.");
+			return;
+		}
+		var reviews = reviewsFolder();
+		// Nothing may be open while its files are moved
+		unload();
+		show("Making slide folders...");
+		button.setDisable(true);
+		Thread.ofPlatform().name("tile-review-convert").start(() -> {
+			String text;
+			try {
+				int n = SlideFolder.convert(reviews);
+				text = n == 0 ? "All reviews are in slide folders already."
+						: String.format("%,d slides are now in slide folders.", n);
+			} catch (IOException | RuntimeException e) {
+				logger.error("Could not make slide folders in {}", reviews, e);
+				text = "Could not make all slide folders: " + e.getMessage();
+			}
+			var result = text;
+			Platform.runLater(() -> {
+				button.setDisable(false);
+				settingsChanged();
+				Dialogs.showInfoNotification("Tile review", result);
+			});
+		});
 	}
 
 	private void settingsChanged() {
@@ -694,7 +728,7 @@ class ReviewPane {
 		}
 		var server = viewer.getImageData().getServer();
 		var path = reviewsFolder().resolve(nameWithoutExtension(slide));
-		if (!Files.exists(path.resolve("manifest.json"))) {
+		if (!SlideFolder.hasReview(path)) {
 			missing("This slide has no review yet.", make);
 			return;
 		}
@@ -737,7 +771,7 @@ class ReviewPane {
 		String problem = null;
 		try {
 			corrections = new Corrections(
-					reviewsFolder().resolve("corrections").resolve(nameWithoutExtension(slide)), review);
+					SlideFolder.marks(reviewsFolder(), nameWithoutExtension(slide)), review);
 		} catch (IOException e) {
 			logger.warn("Corrections are off for {}", slide, e);
 			problem = "Corrections are off: " + e.getMessage();
@@ -821,6 +855,8 @@ class ReviewPane {
 					if (job == runner)
 						progress.setText(text);
 				}));
+				if (error == null && !runner.isCancelled())
+					SlideFolder.pack(outDir.resolve(nameWithoutExtension(slide)));
 			} catch (IOException | RuntimeException e) {
 				logger.error("Could not make the review of {}", slide, e);
 				error = e.toString();

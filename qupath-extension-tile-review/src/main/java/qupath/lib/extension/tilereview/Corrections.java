@@ -1,10 +1,11 @@
 package qupath.lib.extension.tilereview;
 
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -21,7 +22,7 @@ import com.google.gson.JsonArray;
  * What the user says should be marked on the tiles of one slide. Kept apart from the review, so making the
  * review again never touches it. Read by STAMP's scripts/score_tile_rules.py.
  * <p>
- * The folder has corrections.json, and a [col]_[row].png per tile with corrected marks ({@link #MASKED},
+ * They are corrections.json and a [col]_[row].png per tile (see {@link SlideFolder} for where), with with corrected marks ({@link #MASKED},
  * {@link #BLOOD}, or 0 for the rest).
  */
 class Corrections {
@@ -59,7 +60,7 @@ class Corrections {
 		JsonArray tiles = new JsonArray();
 	}
 
-	private final Path folder;
+	private final SlideFolder.Marks files;
 	private final SlideReview review;
 	private final Content content;
 	/** The tiles with a saved mask: those the user checked. */
@@ -71,19 +72,15 @@ class Corrections {
 	 * @throws IOException if there are corrections that can't be used with this review. They must not be
 	 *         overwritten then.
 	 */
-	Corrections(Path folder, SlideReview review) throws IOException {
-		this.folder = folder;
+	Corrections(Path path, SlideReview review) throws IOException {
+		this.files = new SlideFolder.Marks(path);
 		this.review = review;
-		if (Files.isDirectory(folder)) {
-			try (var files = Files.newDirectoryStream(folder, "*_*.png")) {
-				for (var file : files) {
-					var name = file.getFileName().toString();
-					checked.add(name.substring(0, name.length() - 4));
-				}
-			}
+		for (var name : files.names()) {
+			if (name.matches("\\d+_\\d+\\.png"))
+				checked.add(name.substring(0, name.length() - 4));
 		}
-		var file = folder.resolve("corrections.json");
-		if (!Files.exists(file)) {
+		var json = files.read("corrections.json");
+		if (json == null) {
 			content = new Content();
 			content.slide = review.slide;
 			content.width = review.width;
@@ -92,12 +89,12 @@ class Corrections {
 			return;
 		}
 		try {
-			content = new GsonBuilder().create().fromJson(Files.readString(file), Content.class);
+			content = new GsonBuilder().create().fromJson(new String(json, StandardCharsets.UTF_8), Content.class);
 		} catch (RuntimeException e) {
-			throw new IOException(file + " can't be read: " + e.getMessage(), e);
+			throw new IOException("The corrections in " + files + " can't be read: " + e.getMessage(), e);
 		}
 		if (content == null || content.format != FORMAT)
-			throw new IOException(file + " is empty or from another version");
+			throw new IOException("The corrections in " + files + " are empty or from another version");
 		if (content.width != review.width || content.height != review.height || content.tile_px != review.tilePx)
 			throw new IOException("The corrections of this slide were made with another tile size ("
 					+ content.tile_px + " instead of " + review.tilePx + " pixels)");
@@ -112,8 +109,8 @@ class Corrections {
 		return checked.size();
 	}
 
-	private Path maskFile(ReviewTile tile) {
-		return folder.resolve(tile.key() + ".png");
+	private static String maskName(ReviewTile tile) {
+		return tile.key() + ".png";
 	}
 
 	/** Whether the user checked the tile: its marks were changed or confirmed. */
@@ -123,24 +120,23 @@ class Corrections {
 
 	/** The corrected marks, or null if there are none. */
 	BufferedImage readMask(ReviewTile tile) throws IOException {
-		return Files.exists(maskFile(tile)) ? ImageIO.read(maskFile(tile).toFile()) : null;
+		var data = files.read(maskName(tile));
+		return data == null ? null : ImageIO.read(new ByteArrayInputStream(data));
 	}
 
 	/** Save a corrected mask, or remove it with null. */
 	void setMask(ReviewTile tile, BufferedImage mask) throws IOException {
 		if (mask == null) {
-			Files.deleteIfExists(maskFile(tile));
+			files.write(maskName(tile), null);
+			checked.remove(tile.key());
 		} else {
 			// The JSON has the size of the grid, which the masks can't be used without
 			save();
-			var temp = Files.createTempFile(folder, ".mask", ".tmp");
-			ImageIO.write(mask, "png", temp.toFile());
-			move(temp, maskFile(tile));
-		}
-		if (mask == null)
-			checked.remove(tile.key());
-		else
+			var bytes = new ByteArrayOutputStream();
+			ImageIO.write(mask, "png", bytes);
+			files.write(maskName(tile), bytes.toByteArray());
 			checked.add(tile.key());
+		}
 	}
 
 	/**
@@ -179,14 +175,8 @@ class Corrections {
 	}
 
 	private void save() throws IOException {
-		Files.createDirectories(folder);
-		var temp = Files.createTempFile(folder, ".corrections", ".tmp");
-		Files.writeString(temp, new GsonBuilder().setPrettyPrinting().create().toJson(content));
-		move(temp, folder.resolve("corrections.json"));
-	}
-
-	private static void move(Path from, Path to) throws IOException {
-		Files.move(from, to, StandardCopyOption.REPLACE_EXISTING);
+		var json = new GsonBuilder().setPrettyPrinting().create().toJson(content);
+		files.write("corrections.json", json.getBytes(StandardCharsets.UTF_8));
 	}
 
 }

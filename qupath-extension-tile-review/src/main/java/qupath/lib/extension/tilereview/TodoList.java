@@ -50,10 +50,10 @@ class TodoList {
 			}
 		}
 		for (var name : list.tiles.keySet()) {
-			var folder = reviews.resolve("corrections").resolve(name);
+			var marked = new HashSet<>(new SlideFolder.Marks(SlideFolder.marks(reviews, name)).names());
 			var found = new HashSet<String>();
 			for (var key : list.tiles.get(name)) {
-				if (Files.exists(folder.resolve(key + ".png")))
+				if (marked.contains(key + ".png"))
 					found.add(key);
 			}
 			list.done.put(name, found);

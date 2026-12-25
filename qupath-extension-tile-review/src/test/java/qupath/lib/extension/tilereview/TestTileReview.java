@@ -415,4 +415,56 @@ class TestTileReview {
 		assertEquals(0.8, TileWindow.tissueShare(found, marks), 1e-9);
 	}
 
+	@Test
+	void slideFolder(@TempDir Path reviews) throws IOException {
+		var folder = Files.createDirectory(reviews.resolve("a"));
+		write(folder, 1);
+		var old = reviews.resolve("corrections").resolve("a");
+		var mask = new BufferedImage(224, 224, BufferedImage.TYPE_BYTE_GRAY);
+		mask.getRaster().setSample(3, 0, 0, Corrections.BLOOD);
+		try (var review = new SlideReview(folder)) {
+			assertEquals(old, SlideFolder.marks(reviews, "a"));
+			new Corrections(old, review).setMask(review.tileAt(0, 0), mask);
+		}
+		assertEquals(1, SlideFolder.convert(reviews));
+		assertEquals(0, SlideFolder.convert(reviews));
+		try (var files = Files.list(folder)) {
+			assertEquals(List.of("my-work.zip", "tiling.zip"),
+					files.map(f -> f.getFileName().toString()).sorted().toList());
+		}
+		assertTrue(Files.exists(reviews.resolve("corrections-before-converting/a/0_0.png")));
+
+		var work = SlideFolder.marks(reviews, "a");
+		assertEquals(folder.resolve("my-work.zip"), work);
+		try (var review = new SlideReview(folder)) {
+			var tile = review.tileAt(0, 0);
+			assertEquals(2, review.tiles.size());
+			assertEquals(224, review.readFinal(tile).getWidth());
+			assertEquals(5, review.readMask(tile).getRaster().getSample(0, 0, 0));
+			var corrections = new Corrections(work, review);
+			assertEquals(1, corrections.count());
+			assertEquals(Corrections.BLOOD, corrections.readMask(tile).getRaster().getSample(3, 0, 0));
+			corrections.setMask(tile, null);
+			assertEquals(0, new Corrections(work, review).count());
+			// What was there before can be got back
+			assertTrue(new SlideFolder.Marks(folder.resolve(SlideFolder.PREVIOUS_WORK)).names().contains("0_0.png"));
+			corrections.setMask(tile, mask);
+		}
+
+		var copy = reviews.resolve("for-scoring");
+		SlideFolder.unpackForScoring(reviews, copy);
+		assertTrue(Files.exists(copy.resolve("corrections/a/corrections.json")));
+		assertTrue(Files.exists(copy.resolve("corrections/a/0_0.png")));
+		try (var zip = new java.util.zip.ZipFile(copy.resolve("a/masks.zip").toFile())) {
+			assertTrue(zip.getEntry("0_0.png") != null);
+		}
+
+		// A new tiling replaces the old one, and leaves the marks alone
+		write(folder, 1);
+		var before = Files.readAllBytes(work);
+		SlideFolder.pack(folder);
+		assertFalse(Files.exists(folder.resolve("manifest.json")));
+		assertArrayEquals(before, Files.readAllBytes(work));
+	}
+
 }
