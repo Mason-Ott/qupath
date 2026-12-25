@@ -23,7 +23,7 @@ jobs:
             name: Linux
           - platform: windows-latest
             name: Windows
-          - platform: macos-latest
+          - platform: macos-15
             name: Mac-AppleSilicon
           - platform: macos-15-intel
             name: Mac-Intel
@@ -75,5 +75,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
-          gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "QuPath with Tile review ($TAG)" \
-            --notes-file .github/tile-review-release.md
+          # A release that is there already gets the files added, such as one that couldn't be built before
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" out/* --clobber
+            gh release edit "$TAG" --notes-file .github/tile-review-release.md
+          else
+            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "QuPath with Tile review ($TAG)" \
+              --notes-file .github/tile-review-release.md
+          fi
