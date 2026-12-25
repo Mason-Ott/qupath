@@ -1,6 +1,7 @@
 QuPath with the Tile review extension. This is an unofficial build of a fork, not a release of the QuPath project.
 
-Nothing needs installing first. No slides or data are included.
+Nothing needs installing first. No slides or data are included. An app missing from the files below couldn't be built
+this time.
 
 | Computer | File | To start |
 |---|---|---|

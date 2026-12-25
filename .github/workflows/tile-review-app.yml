@@ -61,6 +61,8 @@ jobs:
 
   release:
     needs: build
+    # Publish what could be built: GitHub doesn't always have a machine for every system
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
