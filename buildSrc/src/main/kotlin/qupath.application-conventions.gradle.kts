@@ -49,9 +49,12 @@ tasks.named<JavaExec>("run") {
     // Only jars are supported, not folders with classes
     classpath = classpath.filter { it.isFile }
     val archive = layout.buildDirectory.file("qupath-classes.jsa")
+    val defaultArgs = application.applicationDefaultJvmArgs
     doFirst {
         val file = archive.get().asFile
         file.parentFile.mkdirs()
+        // Adding any argument here replaces those of the application, so they need to be given again
+        jvmArgs(defaultArgs)
         jvmArgs("-XX:+AutoCreateSharedArchive", "-XX:SharedArchiveFile=$file", "-Xlog:cds=off", "-Xlog:aot=off")
     }
 }

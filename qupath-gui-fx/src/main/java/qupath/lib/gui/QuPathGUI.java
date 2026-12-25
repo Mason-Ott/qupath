@@ -709,12 +709,25 @@ public class QuPathGUI {
 	private void initializeStage(Scene scene) {
 		if (scene.getRoot().getChildrenUnmodifiable().stream().anyMatch(HeaderBar.class::isInstance)) {
 			stage.initStyle(StageStyle.EXTENDED);
+			bindHeaderButtonColors(scene);
 		}
 		stage.setScene(scene);
 		stage.setOnCloseRequest(this::handleCloseMainStageRequest);
 		stage.getIcons().addAll(loadIconList());
 		stage.titleProperty().bind(titleBinding);
         updateSizeFromSystemProperties(stage);
+	}
+
+	/**
+	 * The minimize, maximize and close buttons of an extended stage take their colors from the scene's
+	 * color scheme, which follows the system unless set. That must instead match the QuPath style,
+	 * or the buttons can be white on a white header.
+	 */
+	private static void bindHeaderButtonColors(Scene scene) {
+		Runnable update = () -> scene.getPreferences().setColorScheme(QuPathStyleManager.getStyleColorScheme());
+		QuPathStyleManager.selectedStyleProperty().addListener((v, o, n) -> update.run());
+		Platform.getPreferences().colorSchemeProperty().addListener((v, o, n) -> update.run());
+		update.run();
 	}
 
     private static void updateSizeFromSystemProperties(Stage stage) {

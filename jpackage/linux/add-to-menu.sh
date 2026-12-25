@@ -11,6 +11,7 @@ Comment=Review slide tiles and compare slides
 Exec="$here/bin/QuPath" %f
 Icon=$here/lib/QuPath.png
 Terminal=false
+StartupWMClass=qupath.lib.gui.QuPathApp
 Categories=Science;MedicalSoftware;
 ENTRY
 echo "Added to the menu: QuPath Tile Review"
