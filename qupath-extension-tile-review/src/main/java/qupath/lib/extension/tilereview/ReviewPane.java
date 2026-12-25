@@ -112,7 +112,7 @@ class ReviewPane {
 	/** Its second slide is only for comparing: the review stays with the slide it is compared with. */
 	private final SlideCompare slides;
 	private final VBox content = new VBox(8);
-	private final ScrollPane root = new ScrollPane(content);
+	private final ScrollPane root = new ScrollPane(new SelectableText(content));
 	private final Runnable showTab;
 	private final Label message = new Label();
 	private final Label progress = new Label();

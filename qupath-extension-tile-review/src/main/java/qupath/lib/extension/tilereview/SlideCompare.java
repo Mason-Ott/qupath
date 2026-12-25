@@ -95,7 +95,7 @@ class SlideCompare {
 	private final QuPathGUI qupath;
 
 	private final VBox content = new VBox(8);
-	private final ScrollPane root = new ScrollPane(content);
+	private final ScrollPane root = new ScrollPane(new SelectableText(content));
 	private final Label status = wrapped("");
 	private final ProgressBar bar = new ProgressBar(ProgressBar.INDETERMINATE_PROGRESS);
 	private final Button cancel = new Button("Cancel");
