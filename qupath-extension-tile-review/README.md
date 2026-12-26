@@ -122,16 +122,16 @@ of the slide opened last. Stop at any time: it goes on where you left off.
 - **Tools**: the wand (`W`) is chosen at first: like QuPath's own, it selects what looks alike around the mouse as you
   click or drag. There is also a pen (`P`) and an eraser (`E`), and the right button always erases. `Ctrl` and
   scrolling changes the size, which is a size on screen: zoomed in, the tools are finer. `Ctrl+Z` undoes.
-- **Pictures**: **What's kept** (shown first) keeps what the model gets in full colour: masked parts are greyed
-  with slate stripes and blood is outlined in gold. **Before | after** shows the raw tile left of a line and the final
-  tile right of it: drag across the picture. **Raw**, **Final** and **Colour change** show the whole tile. Below the
-  picture, a bar shows how much of the tile is tissue kept (pink), blood (gold) and masked (slate); the empty rest is
-  background. Click one of the small pictures, or a part of the bar, to see only that; click it again to go back. The
-  left and right arrow keys go through every view. Hold `Space` to see the raw tile.
+- **Pictures**: the large one, where you draw, shows **Marks** (masked parts greyed with stripes in the colour of
+  their kind, blood outlined in gold), **Raw**, **Final** or **Colour change**; the left and right arrow keys go
+  through them. `V` hides the marks until you draw again, and holding `Space` shows the raw tile. Below it are the raw
+  tile and the final ones of the rules and of your marks: click one to see it large.
+- **Around this tile**: on the right, the 5 by 5 tiles around it or the whole slide, with a box on the tile.
 - **Why**: on the right, the result, why in one sentence, and every check with a limit: its value, a bar with a mark
   at the limit, and a tick or cross. Measurements without a limit are listed below them.
-- **Fixing**: drawing starts with **Fix the marks…**, or a tool key (`N`, `R`, `W`, `P`, `E`), so a click on the
-  picture never changes the marks by mistake. Once you draw, the marks are outlined on every view.
+- **Fixing**: drag on the picture to draw. Marks start as the rules'. **Reset to rules** goes back to them,
+  **Clear all** starts from nothing, and **Fill tile** marks all tissue as the chosen kind, such as a tile that is
+  lightly tinted with pen all over.
 
 Everything is saved at once, in the slide's `my-work.zip` (or `corrections/` in the old layout). Back the marks up:
 unlike the reviews, they can't be made again.

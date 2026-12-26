@@ -421,6 +421,15 @@ class TestTileReview {
 	}
 
 	@Test
+	void filledTileMarksEverythingButGlass() {
+		var found = new BufferedImage(2, 1, BufferedImage.TYPE_BYTE_GRAY);
+		found.getRaster().setSample(1, 0, 0, SlideReview.GLASS);
+		var marks = TileWindow.filled(found, Corrections.COLOURED_PEN);
+		assertEquals(Corrections.COLOURED_PEN, marks.getRaster().getSample(0, 0, 0));
+		assertEquals(0, marks.getRaster().getSample(1, 0, 0));
+	}
+
+	@Test
 	void tissueShareCountsBloodButNotMaskOrGlass() {
 		var found = new BufferedImage(10, 10, BufferedImage.TYPE_BYTE_GRAY);
 		var marks = new BufferedImage(10, 10, BufferedImage.TYPE_BYTE_GRAY);

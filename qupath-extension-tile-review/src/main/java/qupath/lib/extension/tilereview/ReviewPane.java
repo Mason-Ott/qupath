@@ -533,6 +533,7 @@ class ReviewPane {
 				{"B, C, F", "Mark as black pen, coloured pen, fold"},
 				{"N, R", "Mark as other not tissue, or as blood"},
 				{"W, P, E, H", "Wand, pen, eraser, move"},
+				{"V", "Hide the marks until you draw"},
 				{"Ctrl + scroll", "Size of the tool"},
 				{"Ctrl + Z", "Undo"},
 				{"Space (hold)", "See the raw tile"},
