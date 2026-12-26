@@ -101,9 +101,11 @@ still read. **Settings > Make slide folders** turns them into slide folders, kee
 
 ## Correcting the rules
 
-In the tile window, correct what is **marked**; there is no need to say whether to keep the tile. Mark ink, folds
-and debris as **not tissue** (`N`), which is masked, and **blood** (`R`), which is kept but left out of the stain
-normalisation. Whether the tile should be kept follows from how much tissue your marks leave, compared with
+In the tile window, correct what is **marked**; there is no need to say whether to keep the tile. Mark **black pen**
+(`B`), **coloured pen** (`C`), **folds** (`F`) and **other** things that are not tissue, such as debris and fibres
+(`N`): all are masked. **Blood** (`R`) is kept but left out of the stain normalisation. What the rules mask shows as
+"other" until you paint it as something else. Versions of this extension without these kinds read black pen, coloured
+pen and fold marks as tissue, so update them before opening such marks. Whether the tile should be kept follows from how much tissue your marks leave, compared with
 `min_tissue_after_masking` in the config, and shows as you draw. Blurred tiles stay dropped, whatever you mark.
 
 `Enter` (or `M`) says the marks are right, changed or not, and goes to the next tile; `Backspace` goes back to the

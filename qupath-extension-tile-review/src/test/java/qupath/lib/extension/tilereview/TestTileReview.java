@@ -1,5 +1,6 @@
 package qupath.lib.extension.tilereview;
 
+import java.util.Arrays;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -399,6 +400,24 @@ class TestTileReview {
 		assertEquals(0, raster.getSample(60, 100, 0));
 		wand.select(-5, 200, 60, mask, 1);
 		wand.select(448, 200, 60, mask, 1);
+	}
+
+	@Test
+	void everyKindOfNotTissueIsMasked() {
+		var found = new BufferedImage(10, 1, BufferedImage.TYPE_BYTE_GRAY);
+		var marks = new BufferedImage(10, 1, BufferedImage.TYPE_BYTE_GRAY);
+		var kinds = new int[] {Corrections.MASKED, Corrections.BLACK_PEN, Corrections.COLOURED_PEN, Corrections.FOLD};
+		for (int i = 0; i < kinds.length; i++) {
+			marks.getRaster().setSample(i, 0, 0, kinds[i]);
+			assertTrue(Corrections.isMasked(kinds[i]));
+			assertEquals(TileWindow.Layer.MASKED, TileWindow.Layer.of(kinds[i], 0));
+		}
+		marks.getRaster().setSample(kinds.length, 0, 0, Corrections.BLOOD);
+		assertFalse(Corrections.isMasked(Corrections.BLOOD));
+		assertFalse(Corrections.isMasked(0));
+		assertEquals(0.6, TileWindow.tissueShare(found, marks), 1e-9);
+		// Each kind can be told apart on the picture
+		assertEquals(kinds.length, Arrays.stream(kinds).map(TileWindow::maskColor).distinct().count());
 	}
 
 	@Test

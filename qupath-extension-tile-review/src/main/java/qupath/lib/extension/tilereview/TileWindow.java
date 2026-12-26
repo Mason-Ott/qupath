@@ -102,7 +102,7 @@ class TileWindow {
 
 		/** @param found the bits of {@link SlideReview} */
 		static Layer of(int mark, int found) {
-			return mark == Corrections.MASKED ? MASKED : (found & SlideReview.GLASS) != 0 ? GLASS
+			return Corrections.isMasked(mark) ? MASKED : (found & SlideReview.GLASS) != 0 ? GLASS
 					: mark == Corrections.BLOOD ? BLOOD : TISSUE;
 		}
 
@@ -111,6 +111,16 @@ class TileWindow {
 				return "-fx-background-color: linear-gradient(from 0px 0px to 6px 6px, repeat, #46505c 50%, #a9aeb4 50%);";
 			return String.format(Locale.ROOT, "-fx-background-color: #%06x;", color);
 		}
+	}
+
+	/** The colour of a kind of masked mark, so that the kinds can be told apart. */
+	static int maskColor(int mark) {
+		return switch (mark) {
+			case Corrections.BLACK_PEN -> 0xD55E00;
+			case Corrections.COLOURED_PEN -> 0x0072B2;
+			case Corrections.FOLD -> 0x009E73;
+			default -> Layer.MASKED.color;
+		};
 	}
 
 	/** What the large picture shows. */
@@ -159,7 +169,7 @@ class TileWindow {
 		BufferedImage full;
 		/** What preprocessing found: ink, blood and glass. */
 		BufferedImage found;
-		/** The marks ({@link Corrections#MASKED}, {@link Corrections#BLOOD}): the user's if there are any, otherwise the rules'. */
+		/** The marks (see {@link Corrections}): the user's if there are any, otherwise the rules'. */
 		BufferedImage mask;
 		/** What the rules mark. */
 		BufferedImage rules;
@@ -223,7 +233,10 @@ class TileWindow {
 	private final VBox maskTools = new VBox(8);
 	private final ToggleButton fix = new ToggleButton("Fix the marks\u2026");
 	private final ToggleGroup tools = new ToggleGroup();
-	private final ToggleButton nonTissue = new ToggleButton("Not tissue  (N)");
+	private final ToggleButton nonTissue = new ToggleButton("Other  (N)");
+	private final ToggleButton blackPen = new ToggleButton("Black pen  (B)");
+	private final ToggleButton colouredPen = new ToggleButton("Coloured pen  (C)");
+	private final ToggleButton fold = new ToggleButton("Fold  (F)");
 	private final ToggleButton blood = new ToggleButton("Blood  (R)");
 	private final Label result = new Label();
 	private final Label zoomText = new Label();
@@ -418,23 +431,36 @@ class TileWindow {
 			slider.managedProperty().bind(slider.visibleProperty());
 			HBox.setHgrow(slider, Priority.ALWAYS);
 		}
-		// RadioButtons in effect: one of the two is always chosen
+		// RadioButtons in effect: one is always chosen
 		var marks = new ToggleGroup();
-		for (var button : List.of(nonTissue, blood)) {
+		for (var button : List.of(blackPen, colouredPen, fold, nonTissue, blood)) {
 			button.setFocusTraversable(false);
 			button.setToggleGroup(marks);
 			button.setMaxWidth(Double.MAX_VALUE);
+			button.setUserData(button == blackPen ? Corrections.BLACK_PEN : button == colouredPen ? Corrections.COLOURED_PEN
+					: button == fold ? Corrections.FOLD : button == blood ? Corrections.BLOOD : Corrections.MASKED);
 			HBox.setHgrow(button, Priority.ALWAYS);
 		}
-		nonTissue.setTooltip(new Tooltip("Ink, folds, debris: masked, so the model sees white"));
+		blackPen.setTooltip(new Tooltip("Masked, so the model sees white"));
+		colouredPen.setTooltip(new Tooltip("Blue, green or red pen: masked"));
+		fold.setTooltip(new Tooltip("Folded tissue: masked"));
+		nonTissue.setTooltip(new Tooltip("Debris, fibres and anything else that is not tissue: masked"));
 		blood.setTooltip(new Tooltip("Kept, but left out of the stain normalisation"));
 		marks.selectedToggleProperty().addListener((v, o, n) -> {
 			if (n == null) {
 				o.setSelected(true);
 				return;
 			}
-			nonTissue.setStyle(nonTissue.isSelected() ? "-fx-base: #46505c; -fx-font-weight: bold;" : "");
-			blood.setStyle(blood.isSelected() ? "-fx-base: #f2b705; -fx-font-weight: bold;" : "");
+			for (var toggle : marks.getToggles()) {
+				var button = (ToggleButton)toggle;
+				int mark = (int)button.getUserData();
+				int color = mark == Corrections.BLOOD ? Layer.BLOOD.color : maskColor(mark);
+				// Each button has its colour along the bottom, and is filled with it when chosen
+				button.setStyle(button.isSelected()
+						? String.format(Locale.ROOT, "-fx-base: #%06x; -fx-font-weight: bold;", color)
+						: String.format(Locale.ROOT, "-fx-border-color: transparent transparent #%06x transparent; "
+								+ "-fx-border-width: 0 0 3 0;", color));
+			}
 		});
 		nonTissue.setSelected(true);
 		choose(Tool.WAND);
@@ -443,7 +469,7 @@ class TileWindow {
 		size.visibleProperty().bind(brush.visibleProperty().or(wand.visibleProperty()));
 		size.setAlignment(Pos.CENTER_LEFT);
 		help.setWrapText(true);
-		drawTools.getChildren().setAll(new HBox(6, nonTissue, blood), row, size, help,
+		drawTools.getChildren().setAll(new HBox(6, blackPen, colouredPen, fold), new HBox(6, nonTissue, blood), row, size, help,
 				new HBox(6, button("Undo", "Ctrl+Z", this::undo),
 						button("Reset", "Back to what the rules marked", this::resetMask)));
 		var question = new Label("Is every masked (slate stripes) and blood (gold) part right? If not, fix them: "
@@ -453,7 +479,7 @@ class TileWindow {
 		version.setAlignment(Pos.CENTER_LEFT);
 		fix.setFocusTraversable(false);
 		fix.setMaxWidth(Double.MAX_VALUE);
-		fix.setTooltip(new Tooltip("Draw on the picture to mark what is not tissue, or blood"));
+		fix.setTooltip(new Tooltip("Draw on the picture to mark pen, folds, other things that are not tissue, or blood"));
 		fix.selectedProperty().addListener((v, o, n) -> {
 			if (n)
 				mine.set(true);
@@ -523,6 +549,18 @@ class TileWindow {
 				}
 				case N -> {
 					nonTissue.setSelected(true);
+					fix.setSelected(true);
+				}
+				case B -> {
+					blackPen.setSelected(true);
+					fix.setSelected(true);
+				}
+				case C -> {
+					colouredPen.setSelected(true);
+					fix.setSelected(true);
+				}
+				case F -> {
+					fold.setSelected(true);
 					fix.setSelected(true);
 				}
 				case R -> {
@@ -1000,11 +1038,13 @@ class TileWindow {
 				rows[i] = Math.clamp((int)((y + (i + 0.5) / (size * zoom)) * h), 0, h - 1);
 			}
 			var layer = new int[size * size];
+			var colors = new int[size * size];
 			for (int i = 0; i < layer.length; i++) {
 				int at = rows[i / size] * w + cols[i % size];
 				layer[i] = Layer.of(mask[at], found[at]).ordinal();
+				colors[i] = maskColor(mask[at]);
 			}
-			draw(px, layer, size, shown, outline);
+			draw(px, layer, colors, size, shown, outline);
 			if (size * zoom / w >= GRID_PX) {
 				for (int i = 0; i < px.length; i++) {
 					int at = i % size;
@@ -1022,8 +1062,9 @@ class TileWindow {
 	 * Draw the layers on a picture.
 	 *
 	 * @param layer the {@link Layer} of every pixel, by its ordinal
+	 * @param maskColors the {@link #maskColor(int)} of every pixel
 	 */
-	static void draw(int[] px, int[] layer, int size, Shown shown, boolean outline) {
+	static void draw(int[] px, int[] layer, int[] maskColors, int size, Shown shown, boolean outline) {
 		int masked = Layer.MASKED.ordinal();
 		int blood = Layer.BLOOD.ordinal();
 		int tissue = Layer.TISSUE.ordinal();
@@ -1041,9 +1082,9 @@ class TileWindow {
 					if (c == masked) {
 						rgb = mix(grey(rgb), 0xFFFFFF, 0.55);
 						if ((x + y) / (3 * d) % 3 == 0)
-							rgb = mix(rgb, Layer.MASKED.color, 0.55);
+							rgb = mix(rgb, maskColors[i], 0.55);
 						if (isEdge(layer, size, x, y, d))
-							rgb = MASK_EDGE;
+							rgb = edgeColor(maskColors[i]);
 					} else {
 						if (bloodArea[i])
 							rgb = isEdge(bloodArea, size, x, y, d) ? Layer.BLOOD.color : mix(rgb, Layer.BLOOD.color, 0.15);
@@ -1053,19 +1094,24 @@ class TileWindow {
 					int chosen = shown.layer().ordinal();
 					if (chosen == tissue)
 						rgb = c == tissue ? rgb : mix(grey(rgb), 0xFFFFFF, 0.6);
-					else if (c == chosen)
-						rgb = isEdge(layer, size, x, y, d) ? darker(shown.layer().color)
-								: mix(grey(rgb), shown.layer().color, 0.5);
+					else if (c == chosen) {
+						int color = c == masked ? maskColors[i] : shown.layer().color;
+						rgb = isEdge(layer, size, x, y, d) ? darker(color) : mix(grey(rgb), color, 0.5);
+					}
 					else
 						rgb = mix(grey(rgb), 0xFFFFFF, 0.45);
 				}
 				default -> {
 					if (outline && (c == masked || c == blood) && isEdge(layer, size, x, y, d))
-						rgb = c == masked ? MASK_EDGE : Layer.BLOOD.color;
+						rgb = c == masked ? edgeColor(maskColors[i]) : Layer.BLOOD.color;
 				}
 			}
 			px[i] = rgb;
 		}
+	}
+
+	private static int edgeColor(int maskColor) {
+		return maskColor == Layer.MASKED.color ? MASK_EDGE : maskColor;
 	}
 
 	/** Whether a pixel is within d pixels of one of another layer, on the same row or column. */
@@ -1244,7 +1290,7 @@ class TileWindow {
 		for (int y = 0; y < found.getHeight(); y++) {
 			for (int x = 0; x < found.getWidth(); x++) {
 				if ((found.getRaster().getSample(x, y, 0) & SlideReview.GLASS) == 0
-						&& (marks == null || marks.getRaster().getSample(x, y, 0) != Corrections.MASKED))
+						&& (marks == null || !Corrections.isMasked(marks.getRaster().getSample(x, y, 0))))
 					n++;
 			}
 		}
@@ -1312,7 +1358,11 @@ class TileWindow {
 	}
 
 	private int mark() {
-		return blood.isSelected() ? Corrections.BLOOD : Corrections.MASKED;
+		for (var button : List.of(blackPen, colouredPen, fold, blood)) {
+			if (button.isSelected())
+				return (int)button.getUserData();
+		}
+		return Corrections.MASKED;
 	}
 
 	/** Whether the picture is the one with the line between before and after. */
@@ -1494,7 +1544,7 @@ class TileWindow {
 					was = was == Corrections.BLOOD ? 0 : was;
 					is = is == Corrections.BLOOD ? 0 : is;
 				}
-				out.setRGB(x, y, was == is ? finalTile.getRGB(x, y) : is == Corrections.MASKED ? 0xFFFFFF
+				out.setRGB(x, y, was == is ? finalTile.getRGB(x, y) : Corrections.isMasked(is) ? 0xFFFFFF
 						: is == Corrections.BLOOD || recolour == null ? raw.getRGB(x, y) : recolour(raw.getRGB(x, y), recolour));
 			}
 		}
@@ -1543,7 +1593,7 @@ class TileWindow {
 		var out = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_RGB);
 		for (int y = 0; y < SIZE; y++) {
 			for (int x = 0; x < SIZE; x++)
-				out.setRGB(x, y, maskAt(mask, x, y) == Corrections.MASKED ? 0xFFFFFF : raw.getRGB(x, y));
+				out.setRGB(x, y, Corrections.isMasked(maskAt(mask, x, y)) ? 0xFFFFFF : raw.getRGB(x, y));
 		}
 		return out;
 	}

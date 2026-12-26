@@ -22,15 +22,22 @@ import com.google.gson.JsonArray;
  * What the user says should be marked on the tiles of one slide. Kept apart from the review, so making the
  * review again never touches it. Read by STAMP's scripts/score_tile_rules.py.
  * <p>
- * They are corrections.json and a [col]_[row].png per tile (see {@link SlideFolder} for where), with with corrected marks ({@link #MASKED},
- * {@link #BLOOD}, or 0 for the rest).
+ * They are corrections.json and a [col]_[row].png per tile (see {@link SlideFolder} for where), with corrected marks: what is not tissue ({@link #MASKED},
+ * {@link #BLACK_PEN}, {@link #COLOURED_PEN} or {@link #FOLD}), {@link #BLOOD}, or 0 for the rest. STAMP's
+ * review_marks.py has the same values.
  */
 class Corrections {
 
-	/** Not tissue (ink, a fold, debris): should be masked. */
+	/** Not tissue, of no named kind: debris, fibres, and what the rules mark. Should be masked. */
 	static final int MASKED = 1;
 	/** Red blood cells: kept, but left out of the stain normalisation. */
 	static final int BLOOD = 2;
+	/** Not tissue: black pen. */
+	static final int BLACK_PEN = 3;
+	/** Not tissue: blue, green or red pen. */
+	static final int COLOURED_PEN = 4;
+	/** Not tissue: folded tissue. */
+	static final int FOLD = 5;
 
 	/** The results that depend on how much tissue the marks leave. */
 	static final String KEPT = "kept";
@@ -98,6 +105,11 @@ class Corrections {
 		if (content.width != review.width || content.height != review.height || content.tile_px != review.tilePx)
 			throw new IOException("The corrections of this slide were made with another tile size ("
 					+ content.tile_px + " instead of " + review.tilePx + " pixels)");
+	}
+
+	/** Whether a mark is of one of the kinds that are masked. */
+	static boolean isMasked(int mark) {
+		return mark == MASKED || mark >= BLACK_PEN && mark <= FOLD;
 	}
 
 	static boolean isAboutTissue(String status) {
