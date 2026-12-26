@@ -124,7 +124,7 @@ of the slide opened last. Stop at any time: it goes on where you left off.
   scrolling changes the size, which is a size on screen: zoomed in, the tools are finer. `Ctrl+Z` undoes.
 - **Pictures**: the large one, where you draw, shows **Marks** (masked parts greyed with stripes in the colour of
   their kind, blood outlined in gold), **Raw**, **Final** or **Colour change**; the left and right arrow keys go
-  through them. `V` hides the marks until you draw again, and holding `Space` shows the raw tile. Below it are the raw
+  through them. Holding `V` hides the marks and holding `Space` shows the raw tile. Below it, a bar and its key show how much of the tile is what, then the raw
   tile and the final ones of the rules and of your marks: click one to see it large.
 - **Around this tile**: on the right, the 5 by 5 tiles around it or the whole slide, with a box on the tile.
 - **Why**: on the right, the result, why in one sentence, and every check with a limit: its value, a bar with a mark

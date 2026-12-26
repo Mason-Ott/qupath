@@ -1,5 +1,7 @@
 package qupath.lib.extension.tilereview;
 
+import java.util.Map;
+import javafx.util.Duration;
 import javafx.scene.control.TitledPane;
 import java.awt.BasicStroke;
 import java.awt.image.BufferedImage;
@@ -79,8 +81,6 @@ class TileWindow {
 	/** Pixels of the marks at least this large on screen get a grid. */
 	private static final double GRID_PX = 8;
 	private static final double SIDE = 400;
-	/** Masked parts are drawn with stripes of this colour, darker at the edge. */
-	private static final int MASK_EDGE = 0x2B323B;
 	private static final String CAPTION_STYLE = "-fx-text-fill: white; -fx-background-color: rgba(20,20,20,0.75); "
 			+ "-fx-padding: 4 9 4 9; -fx-background-radius: 10; -fx-font-weight: bold;";
 	private static final String OK = "#1e9e62";
@@ -93,10 +93,10 @@ class TileWindow {
 	/**
 	 * What the tile is made of, as the marks shown say. Tissue and blood are what the model gets. Glass is not
 	 * shown: it is the rest of the tile, and masking it made no difference. The colours were
-	 * chosen by the user: slate for what is masked, gold for blood, which stands out from H&amp;E.
+	 * chosen by the user: a colour per kind for what is masked, gold for blood, which stands out from H&amp;E.
 	 */
 	enum Layer {
-		TISSUE("Tissue kept", 0xC0709C), BLOOD("Blood", 0xF2B705), MASKED("Masked", 0x46505C), GLASS("Glass", 0x9AA5B1);
+		TISSUE("Tissue kept", 0xC0709C), BLOOD("Blood", 0xF2B705), MASKED("Masked", 0x00E5FF), GLASS("Glass", 0x9AA5B1);
 
 		final String label;
 		final int color;
@@ -114,7 +114,7 @@ class TileWindow {
 
 		String css() {
 			if (this == MASKED)
-				return "-fx-background-color: linear-gradient(from 0px 0px to 6px 6px, repeat, #46505c 50%, #a9aeb4 50%);";
+				return "-fx-background-color: linear-gradient(from 0px 0px to 6px 6px, repeat, #00e5ff 50%, #a9aeb4 50%);";
 			return String.format(Locale.ROOT, "-fx-background-color: #%06x;", color);
 		}
 	}
@@ -221,12 +221,14 @@ class TileWindow {
 	private final ToggleGroup views = new ToggleGroup();
 	/** How the tile is made up, as a bar. */
 	private final HBox bar = new HBox(2);
+	/** What the colours of the bar mean. */
+	private final FlowPane key = new FlowPane(10, 2);
 	/** Small pictures of the raw tile, and of the final one of the rules and of the user's marks. */
 	private final HBox results = new HBox(8);
 	/** The tile and what is around it on the slide. */
 	private final ImageView around = new ImageView();
 	private final ToggleButton wholeSlide = new ToggleButton("Whole slide");
-	private final ToggleButton hide = new ToggleButton("Hide marks  (V)");
+	private final Button hide = new Button("Hold to hide marks  (V)");
 	private final VBox maskTools = new VBox(8);
 	private final ToggleGroup tools = new ToggleGroup();
 	private final ToggleButton nonTissue = new ToggleButton("Other  (N)");
@@ -250,6 +252,8 @@ class TileWindow {
 	private Loaded loaded;
 	private View shown = View.KEPT;
 	private boolean showRaw;
+	/** Whether the marks are left off the large picture, while the key or button for it is held. */
+	private boolean hidden;
 	/** How much the large picture is enlarged, and its top left corner as a fraction of the tile. */
 	private double zoom = 1;
 	private double viewX;
@@ -299,7 +303,9 @@ class TileWindow {
 		bar.setMaxWidth(VIEW);
 		bar.setMinHeight(14);
 		bar.setStyle("-fx-background-color: #e4e4e4; -fx-background-radius: 4;");
-		var left = new VBox(10, viewButtons(), canvas, bar, results);
+		key.setMaxWidth(VIEW);
+		key.setMinHeight(18);
+		var left = new VBox(7, viewButtons(), canvas, bar, key, results);
 		left.setPadding(new Insets(0, 10, 10, 10));
 
 		details.setWrapText(true);
@@ -345,9 +351,19 @@ class TileWindow {
 		var scene = new Scene(root, VIEW + SIDE + 30, VIEW + THUMB + 160);
 		scene.addEventFilter(KeyEvent.KEY_PRESSED, this::keyPressed);
 		scene.addEventFilter(KeyEvent.KEY_RELEASED, e -> {
-			if (e.getCode() == KeyCode.SPACE) {
+			if (e.getCode() == KeyCode.V) {
+				setHidden(false);
+				e.consume();
+			} else if (e.getCode() == KeyCode.SPACE) {
 				setShowRaw(false);
 				e.consume();
+			}
+		});
+		// A key let go of in another window is never heard of
+		stage.focusedProperty().addListener((v, o, n) -> {
+			if (!n) {
+				setHidden(false);
+				setShowRaw(false);
 			}
 		});
 		stage.initOwner(window);
@@ -544,8 +560,8 @@ class TileWindow {
 						button("Clear all", "Remove every mark, to start from nothing", this::clearMask),
 						button("Fill tile", "Mark all tissue as the chosen kind", this::fillMask)));
 		hide.setFocusTraversable(false);
-		hide.setTooltip(new Tooltip("See the slide without the marks, until you draw again"));
-		hide.selectedProperty().addListener((v, o, n) -> refreshLarge());
+		hide.setTooltip(new Tooltip("Hold this button, or V, to see the slide without the marks"));
+		hide.armedProperty().addListener((v, o, n) -> setHidden(n));
 		var version = new HBox(8, heading("Marks"), ReviewPane.versionToggle(mine), new Label("X switches"));
 		version.setAlignment(Pos.CENTER_LEFT);
 		maskTools.getChildren().setAll(version, rulesNote, drawTools);
@@ -635,7 +651,7 @@ class TileWindow {
 					choose(Tool.ERASE);
 				}
 				case H -> choose(Tool.MOVE);
-				case V -> hide.setSelected(!hide.isSelected());
+				case V -> setHidden(true);
 				case ENTER, M -> done();
 				case PLUS, ADD, EQUALS -> zoomBy(1.5);
 				case MINUS, SUBTRACT -> zoomBy(1 / 1.5);
@@ -706,7 +722,7 @@ class TileWindow {
 		drawing = false;
 		wandImage = null;
 		this.server = server;
-		hide.setSelected(false);
+		hidden = false;
 		undo.clear();
 		this.review = review;
 		this.corrections = corrections;
@@ -1000,6 +1016,13 @@ class TileWindow {
 		show(all[Math.floorMod(shown.ordinal() + direction, all.length)]);
 	}
 
+	private void setHidden(boolean hide) {
+		if (hidden == hide || drawing)
+			return;
+		hidden = hide;
+		refreshLarge();
+	}
+
 	private void setShowRaw(boolean raw) {
 		if (showRaw == raw || drawing)
 			return;
@@ -1011,11 +1034,10 @@ class TileWindow {
 		if (loaded == null)
 			return;
 		var view = showRaw || loaded.mask == null ? View.RAW : shown;
-		boolean hidden = hide.isSelected();
 		large.setImage(SwingFXUtils.toFXImage(
 				paint((int)VIEW, zoom, viewX, viewY, view, !hidden && !showRaw, outlined), null));
 		caption.setText(showRaw ? "Raw (let go of Space to go back)"
-				: view == View.KEPT && hidden ? "Marks hidden until you draw (V)"
+				: view == View.KEPT && hidden ? "Marks hidden while you hold V"
 				: view == View.KEPT && !mine.get() ? "The rules' marks" : view.caption);
 	}
 
@@ -1116,7 +1138,7 @@ class TileWindow {
 						if ((x + y) / (3 * d) % 3 == 0)
 							rgb = mix(rgb, maskColors[i], 0.55);
 						if (isEdge(layer, size, x, y, d))
-							rgb = edgeColor(maskColors[i]);
+							rgb = maskColors[i];
 					} else {
 						if (bloodArea[i])
 							rgb = isEdge(bloodArea, size, x, y, d) ? Layer.BLOOD.color : mix(rgb, Layer.BLOOD.color, 0.15);
@@ -1124,15 +1146,11 @@ class TileWindow {
 				}
 				default -> {
 					if (outline && (c == masked || c == blood) && isEdge(layer, size, x, y, d))
-						rgb = c == masked ? edgeColor(maskColors[i]) : Layer.BLOOD.color;
+						rgb = c == masked ? maskColors[i] : Layer.BLOOD.color;
 				}
 			}
 			px[i] = rgb;
 		}
-	}
-
-	private static int edgeColor(int maskColor) {
-		return maskColor == Layer.MASKED.color ? MASK_EDGE : maskColor;
 	}
 
 	/** Whether a pixel is within d pixels of one of another layer, on the same row or column. */
@@ -1235,35 +1253,66 @@ class TileWindow {
 		refreshResults();
 	}
 
-	/** The bar of how the tile is made up, and the small pictures of the results. */
+	/** A part of the tile, as the bar and the key below it show it. */
+	private record Part(String name, String css, double share) {}
+
+	/** The share of the tile per mark that is shown, the kinds of masked marks apart. */
+	private List<Part> parts() {
+		var found = loaded.found;
+		var marks = marks();
+		var counts = new int[Corrections.FOLD + 1];
+		int glass = 0;
+		for (int y = 0; y < found.getHeight(); y++) {
+			for (int x = 0; x < found.getWidth(); x++) {
+				int mark = marks.getRaster().getSample(x, y, 0);
+				if (Layer.of(mark, found.getRaster().getSample(x, y, 0)) == Layer.GLASS)
+					glass++;
+				else
+					counts[mark]++;
+			}
+		}
+		double n = found.getWidth() * found.getHeight();
+		var parts = new ArrayList<Part>();
+		parts.add(new Part("Tissue", Layer.TISSUE.css(), counts[0] / n));
+		parts.add(new Part("Blood", Layer.BLOOD.css(), counts[Corrections.BLOOD] / n));
+		var kinds = Map.of("Black pen", Corrections.BLACK_PEN, "Coloured pen", Corrections.COLOURED_PEN, "Fold",
+				Corrections.FOLD, "Other masked", Corrections.MASKED);
+		for (var name : List.of("Black pen", "Coloured pen", "Fold", "Other masked"))
+			parts.add(new Part(name, String.format(Locale.ROOT, "-fx-background-color: #%06x;", maskColor(kinds.get(name))),
+					counts[kinds.get(name)] / n));
+		parts.add(new Part("Background", "-fx-background-color: #e4e4e4; -fx-border-color: #999;", glass / n));
+		parts.removeIf(p -> p.share() < 0.0005);
+		return parts;
+	}
+
+	/** The bar of how the tile is made up, and the key to its colours. */
 	private void refreshBar() {
 		bar.getChildren().clear();
+		key.getChildren().clear();
 		if (loaded.mask == null)
 			return;
-		var shares = shares(loaded.found, marks());
-		var parts = new ArrayList<Layer>();
-		for (var layer : Layer.values()) {
-			if (layer != Layer.GLASS && shares[layer.ordinal()] >= 0.0005)
-				parts.add(layer);
-		}
-		// What is left of the bar is glass
-		boolean rest = shares[Layer.GLASS.ordinal()] >= 0.0005;
-		Tooltip.install(bar, new Tooltip("The empty part is background: " + percent(shares[Layer.GLASS.ordinal()])));
+		var parts = parts();
 		// Gaps of 2 pixels between the parts
 		double room = VIEW - 2 * (parts.size() - 1);
-		for (var layer : parts) {
+		for (var p : parts) {
 			var part = new Region();
-			double width = Math.max(2, room * shares[layer.ordinal()]);
+			double width = Math.max(4, room * p.share());
 			part.setMinWidth(width);
 			part.setPrefWidth(width);
 			part.setMaxWidth(width);
 			part.setMinHeight(14);
-			boolean first = layer == parts.getFirst();
-			boolean end = layer == parts.getLast() && !rest;
-			String radius = first && end ? "4" : first ? "4 0 0 4" : end ? "0 4 4 0" : "0";
-			part.setStyle(layer.css() + " -fx-background-radius: " + radius + ";");
-			Tooltip.install(part, new Tooltip(layer.label + ": " + percent(shares[layer.ordinal()])));
+			part.setStyle(p.css());
+			var text = p.name() + " " + percent(p.share());
+			var tip = new Tooltip(text);
+			tip.setShowDelay(Duration.ZERO);
+			Tooltip.install(part, tip);
 			bar.getChildren().add(part);
+			var swatch = new Region();
+			swatch.setMinSize(12, 12);
+			swatch.setMaxSize(12, 12);
+			swatch.setStyle(p.css());
+			var label = new Label(text, swatch);
+			key.getChildren().add(label);
 		}
 	}
 
@@ -1337,7 +1386,7 @@ class TileWindow {
 			if (panning || drawing || !canDraw())
 				return;
 			mine.set(true);
-			hide.setSelected(false);
+			hidden = false;
 			undo.push(copy(loaded.mask));
 			if (undo.size() > 30)
 				undo.removeLast();
@@ -1462,7 +1511,7 @@ class TileWindow {
 		if (loaded == null || undo.isEmpty() || drawing || !mine.get())
 			return;
 		loaded.mask = undo.pop();
-		hide.setSelected(false);
+		hidden = false;
 		outlined = true;
 		saveMask();
 		refresh();
@@ -1474,7 +1523,7 @@ class TileWindow {
 		undo.push(copy(loaded.mask));
 		loaded.mask = copy(loaded.rules);
 		mine.set(true);
-		hide.setSelected(false);
+		hidden = false;
 		outlined = true;
 		store(null);
 		refresh();
@@ -1496,7 +1545,7 @@ class TileWindow {
 		undo.push(copy(loaded.mask));
 		loaded.mask = mask;
 		mine.set(true);
-		hide.setSelected(false);
+		hidden = false;
 		outlined = true;
 		saveMask();
 		refresh();
