@@ -113,7 +113,7 @@ last one. The up and down arrow keys move without checking the tile. Checked til
 
 **Tiles to check**: with a file `to-check.csv` in the reviews folder (columns `slide`, `col` and `row`, the slide without
 its extension), the tab shows how many of those tiles are done, and **Go through them** opens them one by one. `Enter`
-goes on to the next, and after the last one of a slide the next slide opens by itself. The slides must be in the folder
+goes on to the next, and after the last one of a slide the next slide opens by itself. A comparison of two slides is closed first. The slides must be in the folder
 of the slide opened last. Stop at any time: it goes on where you left off.
 
 - **Zoom**: scroll, or `+` and `-`; `0` shows the whole tile. Drag with the move tool (`H`) to move, or with any

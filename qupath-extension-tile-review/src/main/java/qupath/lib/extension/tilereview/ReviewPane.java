@@ -1554,6 +1554,9 @@ class ReviewPane {
 	}
 
 	private void toggleTodo() {
+		// The listed tiles are gone through on one slide, so a comparison is closed first. That loads the review again
+		if (slides.isActive())
+			slides.stop(true);
 		if (doingTodo) {
 			window.hide();
 			stopChecking();
