@@ -228,7 +228,7 @@ class TileWindow {
 	/** How the tile is made up, as a bar. */
 	private final HBox bar = new HBox(2);
 	/** What the colours of the bar mean. */
-	private final FlowPane key = new FlowPane(10, 2);
+	private final FlowPane key = new FlowPane(7, 2);
 	/** Small pictures of the raw tile, and of the final one of the rules and of the user's marks. */
 	private final HBox results = new HBox(8);
 	/** The tile and what is around it on the slide. */
@@ -1181,6 +1181,9 @@ class TileWindow {
 					}
 				}
 			}
+			// The marks are mixed in without opacity, and a picture with alpha would show what is behind it there
+			for (int i = 0; i < px.length; i++)
+				px[i] |= 0xFF000000;
 			image.getPixelWriter().setPixels(left, top, right - left, bottom - top, PixelFormat.getIntArgbInstance(), px,
 					(top - y0) * w + left - x0, w);
 		}
@@ -1350,12 +1353,12 @@ class TileWindow {
 		var parts = new ArrayList<Part>();
 		parts.add(new Part("Tissue", Layer.TISSUE.css(), counts[0] / n));
 		parts.add(new Part("Blood", Layer.BLOOD.css(), counts[Corrections.BLOOD] / n));
-		var kinds = Map.of("Black pen", Corrections.BLACK_PEN, "Coloured pen", Corrections.COLOURED_PEN, "Fold",
-				Corrections.FOLD, "Other masked", Corrections.MASKED);
-		for (var name : List.of("Black pen", "Coloured pen", "Fold", "Other masked"))
+		var kinds = Map.of("Black", Corrections.BLACK_PEN, "Coloured", Corrections.COLOURED_PEN, "Fold",
+				Corrections.FOLD, "Other", Corrections.MASKED);
+		for (var name : List.of("Black", "Coloured", "Fold", "Other"))
 			parts.add(new Part(name, String.format(Locale.ROOT, "-fx-background-color: #%06x;", maskColor(kinds.get(name))),
 					counts[kinds.get(name)] / n));
-		parts.add(new Part("Background", "-fx-background-color: #e4e4e4; -fx-border-color: #999;", glass / n));
+		parts.add(new Part("Glass", "-fx-background-color: #e4e4e4; -fx-border-color: #999;", glass / n));
 		parts.removeIf(p -> p.share() < 0.0005);
 		return parts;
 	}
@@ -1386,7 +1389,8 @@ class TileWindow {
 			swatch.setMinSize(12, 12);
 			swatch.setMaxSize(12, 12);
 			swatch.setStyle(p.css());
-			var label = new Label(text, swatch);
+			var label = new Label(String.format(Locale.ROOT, "%s %.0f%%", p.name(), 100 * p.share()), swatch);
+			label.setStyle("-fx-font-size: 0.9em;");
 			key.getChildren().add(label);
 		}
 	}
