@@ -317,6 +317,9 @@ class TileWindow {
 		canvas.setMaxSize(VIEW, VIEW);
 		canvas.setClip(new Rectangle(VIEW, VIEW));
 		installDrawing();
+		// The caption lies on the picture: out of the way while the mouse is near it, drawing or not
+		canvas.addEventFilter(MouseEvent.ANY, e -> caption.setOpacity(isNearCaption(e.getX(), e.getY()) ? 0 : 1));
+		canvas.addEventHandler(MouseEvent.MOUSE_EXITED, e -> caption.setOpacity(1));
 		bar.setMaxWidth(VIEW);
 		bar.setMinHeight(14);
 		bar.setStyle("-fx-background-color: #e4e4e4; -fx-background-radius: 4;");
@@ -1511,6 +1514,12 @@ class TileWindow {
 			}
 			e.consume();
 		});
+	}
+
+	private boolean isNearCaption(double x, double y) {
+		var bounds = caption.getBoundsInParent();
+		double near = 40;
+		return x < bounds.getMaxX() + near && y < bounds.getMaxY() + near;
 	}
 
 	private int mark() {
