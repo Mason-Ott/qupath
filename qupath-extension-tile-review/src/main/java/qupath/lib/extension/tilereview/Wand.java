@@ -1,7 +1,8 @@
 package qupath.lib.extension.tilereview;
 
 import java.awt.image.BufferedImage;
-import java.util.ArrayDeque;
+import java.awt.Rectangle;
+import java.util.Arrays;
 
 /**
  * Selects what looks alike around a point, in the way of QuPath's own wand tool (which only draws annotations in
@@ -24,10 +25,19 @@ class Wand {
 	private final int h;
 	/** Smoothed channels: [channel][y * w + x]. */
 	private final float[][] smooth = new float[3][];
+	/** Sums of the smoothed channels and of their squares above and left of each pixel: [channel][y * (w + 1) + x]. */
+	private final double[][] sums = new double[3][];
+	private final double[][] squareSums = new double[3][];
+	private final boolean[] first;
+	private final boolean[] second;
+	private final int[] queue;
 
 	Wand(BufferedImage raw) {
 		w = raw.getWidth();
 		h = raw.getHeight();
+		first = new boolean[w * h];
+		second = new boolean[w * h];
+		queue = new int[w * h];
 		var kernel = new float[2 * (int)Math.ceil(2 * SIGMA) + 1];
 		int half = kernel.length / 2;
 		for (int i = 0; i < kernel.length; i++)
@@ -38,6 +48,20 @@ class Wand {
 			for (int i = 0; i < values.length; i++)
 				values[i] = rgb[i] >> 8 * c & 0xFF;
 			smooth[c] = blur(blur(values, kernel, 1), kernel, w);
+			sums[c] = new double[(w + 1) * (h + 1)];
+			squareSums[c] = new double[(w + 1) * (h + 1)];
+			for (int y = 0; y < h; y++) {
+				double sum = 0;
+				double squares = 0;
+				for (int x = 0; x < w; x++) {
+					double v = smooth[c][y * w + x];
+					sum += v;
+					squares += v * v;
+					int at = (y + 1) * (w + 1) + x + 1;
+					sums[c][at] = sums[c][at - w - 1] + sum;
+					squareSums[c][at] = squareSums[c][at - w - 1] + squares;
+				}
+			}
 		}
 	}
 
@@ -67,12 +91,13 @@ class Wand {
 	 * @param cx position in the image
 	 * @param cy position in the image
 	 * @param radius how far the selection can reach, in pixels of the image
+	 * @return the part of the mask that changed, or null if none did
 	 */
-	void select(double cx, double cy, double radius, BufferedImage mask, int value) {
+	Rectangle select(double cx, double cy, double radius, BufferedImage mask, int value) {
 		int seedX = (int)cx;
 		int seedY = (int)cy;
 		if (cx < 0 || cy < 0 || seedX >= w || seedY >= h)
-			return;
+			return null;
 		int left = (int)Math.max(0, cx - radius);
 		int top = (int)Math.max(0, cy - radius);
 		int right = (int)Math.min(w - 1, cx + radius);
@@ -81,49 +106,95 @@ class Wand {
 		int seed = seedY * w + seedX;
 		var tolerance = new double[3];
 		for (int c = 0; c < 3; c++) {
-			double sum = 0;
-			double squares = 0;
-			for (int y = top; y <= bottom; y++) {
-				for (int x = left; x <= right; x++) {
-					double v = smooth[c][y * w + x];
-					sum += v;
-					squares += v * v;
-				}
-			}
+			double sum = total(sums[c], left, top, right, bottom);
+			double squares = total(squareSums[c], left, top, right, bottom);
 			int n = (right - left + 1) * (bottom - top + 1);
 			double sd = Math.sqrt(Math.max(0, squares / n - sum / n * (sum / n)));
 			tolerance[c] = Math.max(MIN_TOLERANCE, sd / SENSITIVITY);
 		}
 
-		var selected = new boolean[w * h];
-		var queue = new ArrayDeque<Integer>();
+		// Kept from step to step: a drag selects many times
+		var selected = first;
+		clear(selected, left, top, right, bottom);
 		selected[seed] = true;
-		queue.add(seed);
-		while (!queue.isEmpty()) {
-			int at = queue.remove();
+		queue[0] = seed;
+		double reach = radius * radius;
+		int end = 1;
+		int minX = seedX;
+		int maxX = seedX;
+		int minY = seedY;
+		int maxY = seedY;
+		for (int i = 0; i < end; i++) {
+			int at = queue[i];
 			int x = at % w;
 			int y = at / w;
 			int[] next = {x > left ? at - 1 : -1, x < right ? at + 1 : -1, y > top ? at - w : -1,
 					y < bottom ? at + w : -1};
 			for (int n : next) {
-				if (n < 0 || selected[n] || Math.hypot(n % w - cx, n / w - cy) > radius || !alike(n, seed, tolerance))
+				if (n < 0 || selected[n])
+					continue;
+				double dx = n % w - cx;
+				double dy = n / w - cy;
+				if (dx * dx + dy * dy > reach || !alike(n, seed, tolerance))
 					continue;
 				selected[n] = true;
-				queue.add(n);
+				queue[end++] = n;
+				minX = Math.min(minX, n % w);
+				maxX = Math.max(maxX, n % w);
+				minY = Math.min(minY, n / w);
+				maxY = Math.max(maxY, n / w);
 			}
 		}
-		selected = grow(grow(selected, left, top, right, bottom, true), left, top, right, bottom, false);
+		// Closing gaps can't add anything further from the selection than it grows by
+		int fromX = Math.max(left, minX - CLOSE);
+		int toX = Math.min(right, maxX + CLOSE);
+		int fromY = Math.max(top, minY - CLOSE);
+		int toY = Math.min(bottom, maxY + CLOSE);
+		clear(second, left, top, right, bottom);
+		grow(selected, second, left, top, right, bottom, fromX, fromY, toX, toY, true);
+		grow(second, selected, left, top, right, bottom, fromX, fromY, toX, toY, false);
 
 		var raster = mask.getRaster();
-		for (int y = 0; y < mask.getHeight(); y++) {
-			int fromY = (int)((y + 0.5) * h / mask.getHeight());
-			if (fromY < top || fromY > bottom)
+		int mw = mask.getWidth();
+		int mh = mask.getHeight();
+		int x0 = fromX * mw / w;
+		int y0 = fromY * mh / h;
+		int x1 = Math.min(mw, ((toX + 1) * mw + w - 1) / w);
+		int y1 = Math.min(mh, ((toY + 1) * mh + h - 1) / h);
+		// Only what changes is drawn again, and a drag mostly goes over what it has selected already
+		int changedLeft = mw;
+		int changedTop = mh;
+		int changedRight = -1;
+		int changedBottom = -1;
+		for (int y = y0; y < y1; y++) {
+			int row = (int)((y + 0.5) * h / mh);
+			if (row < fromY || row > toY)
 				continue;
-			for (int x = 0; x < mask.getWidth(); x++) {
-				if (selected[fromY * w + (int)((x + 0.5) * w / mask.getWidth())])
+			for (int x = x0; x < x1; x++) {
+				int col = (int)((x + 0.5) * w / mw);
+				if (col >= fromX && col <= toX && selected[row * w + col] && raster.getSample(x, y, 0) != value) {
 					raster.setSample(x, y, 0, value);
+					changedLeft = Math.min(changedLeft, x);
+					changedTop = Math.min(changedTop, y);
+					changedRight = Math.max(changedRight, x);
+					changedBottom = Math.max(changedBottom, y);
+				}
 			}
 		}
+		if (changedRight < 0)
+			return null;
+		return new Rectangle(changedLeft, changedTop, changedRight - changedLeft + 1, changedBottom - changedTop + 1);
+	}
+
+	private void clear(boolean[] area, int left, int top, int right, int bottom) {
+		for (int y = top; y <= bottom; y++)
+			Arrays.fill(area, y * w + left, y * w + right + 1, false);
+	}
+
+	private double total(double[] table, int left, int top, int right, int bottom) {
+		int n = w + 1;
+		return table[(bottom + 1) * n + right + 1] - table[top * n + right + 1] - table[(bottom + 1) * n + left]
+				+ table[top * n + left];
 	}
 
 	private boolean alike(int a, int b, double[] tolerance) {
@@ -135,11 +206,16 @@ class Wand {
 	}
 
 	/** Grow the selection by {@link #CLOSE} pixels within a box, or shrink it. Growing then shrinking closes gaps. */
-	private boolean[] grow(boolean[] selected, int left, int top, int right, int bottom, boolean grow) {
-		var out = new boolean[selected.length];
-		for (int y = top; y <= bottom; y++) {
-			for (int x = left; x <= right; x++) {
+	private void grow(boolean[] selected, boolean[] out, int left, int top, int right, int bottom, int fromX, int fromY,
+			int toX, int toY, boolean grow) {
+		for (int y = fromY; y <= toY; y++) {
+			for (int x = fromX; x <= toX; x++) {
 				boolean result = !grow;
+				int at = y * w + x;
+				if (selected[at] == grow) {
+					out[at] = grow;
+					continue;
+				}
 				for (int dy = Math.max(-CLOSE, top - y); dy <= Math.min(CLOSE, bottom - y) && result != grow; dy++) {
 					for (int dx = Math.max(-CLOSE, left - x); dx <= Math.min(CLOSE, right - x) && result != grow; dx++) {
 						if (dx * dx + dy * dy <= CLOSE * CLOSE + 1 && selected[(y + dy) * w + x + dx] == grow)
@@ -149,7 +225,6 @@ class Wand {
 				out[y * w + x] = result;
 			}
 		}
-		return out;
 	}
 
 }

@@ -1,5 +1,9 @@
 package qupath.lib.extension.tilereview;
 
+import java.awt.geom.Rectangle2D;
+import javafx.scene.image.WritableImage;
+import javafx.scene.image.PixelFormat;
+import javafx.animation.AnimationTimer;
 import java.util.Map;
 import javafx.util.Duration;
 import javafx.scene.control.TitledPane;
@@ -81,6 +85,8 @@ class TileWindow {
 	/** Pixels of the marks at least this large on screen get a grid. */
 	private static final double GRID_PX = 8;
 	private static final double SIDE = 400;
+	/** How far, in pixels of the large picture, a mark can change what is drawn: the smoothing and the outlines. */
+	private static final int REACH = 8;
 	private static final String CAPTION_STYLE = "-fx-text-fill: white; -fx-background-color: rgba(20,20,20,0.75); "
 			+ "-fx-padding: 4 9 4 9; -fx-background-radius: 10; -fx-font-weight: bold;";
 	private static final String OK = "#1e9e62";
@@ -267,6 +273,17 @@ class TileWindow {
 	private double lastY;
 	/** The mark being drawn, or 0 while erasing. */
 	private int drawValue;
+	/** The large picture as it is shown, kept so that drawing only has to redo the part it changes. */
+	private Frame frame;
+	/** The part of the large picture that the marks drawn since the last screen frame changed, or null. */
+	private Rectangle2D dirty;
+	/** Shows what was drawn, once per screen frame however often the mouse moves. */
+	private final AnimationTimer painter = new AnimationTimer() {
+		@Override
+		public void handle(long now) {
+			flush();
+		}
+	};
 	/** The raw tile as the wand sees it, made when it is first used on a tile. */
 	private Wand wandImage;
 
@@ -720,6 +737,9 @@ class TileWindow {
 		current = tile;
 		loaded = null;
 		drawing = false;
+		painter.stop();
+		dirty = null;
+		frame = null;
 		wandImage = null;
 		this.server = server;
 		hidden = false;
@@ -1034,8 +1054,10 @@ class TileWindow {
 		if (loaded == null)
 			return;
 		var view = showRaw || loaded.mask == null ? View.RAW : shown;
-		large.setImage(SwingFXUtils.toFXImage(
-				paint((int)VIEW, zoom, viewX, viewY, view, !hidden && !showRaw, outlined), null));
+		frame = new Frame((int)VIEW, view, !hidden && !showRaw, outlined);
+		frame.render(0, 0, frame.size, frame.size);
+		large.setImage(frame.image);
+		dirty = null;
 		caption.setText(showRaw ? "Raw (let go of Space to go back)"
 				: view == View.KEPT && hidden ? "Marks hidden while you hold V"
 				: view == View.KEPT && !mine.get() ? "The rules' marks" : view.caption);
@@ -1067,50 +1089,101 @@ class TileWindow {
 	}
 
 	/**
-	 * The part of a view that is in sight, drawn at the size it is shown, so outlines stay thin.
-	 *
-	 * @param showMarks whether to draw the marks at all
-	 * @param outline outline the marks on a view that doesn't show them itself
+	 * The part of a view that is in sight, drawn at the size it is shown, so outlines stay thin: the picture
+	 * without the marks, and the marks drawn on it wherever asked.
 	 */
-	private BufferedImage paint(int size, double zoom, double x, double y, View view, boolean showMarks, boolean outline) {
-		var slide = size < 300 ? loaded.raw : loaded.full;
-		var out = draw(switch (view) {
-			case KEPT, RAW -> slide;
-			case FINAL -> finalTile();
-			case CHANGE -> change();
-		}, size, zoom, x, y);
-		int[] px = out.getRGB(0, 0, size, size, null, 0, size);
-		boolean marks = showMarks && loaded.mask != null && (view == View.KEPT || outline);
-		if (marks) {
-			int w = loaded.mask.getWidth();
-			int h = loaded.mask.getHeight();
-			int[] mask = marks().getRaster().getSamples(0, 0, w, h, 0, (int[])null);
-			int[] found = loaded.found.getRaster().getSamples(0, 0, w, h, 0, (int[])null);
-			var cols = new int[size];
-			var rows = new int[size];
+	private class Frame {
+
+		private final int size;
+		private final View view;
+		private final boolean marks;
+		private final boolean outline;
+		/** The picture without marks. */
+		private final int[] base;
+		/** The column and row of the marks under each column and row of the picture. */
+		private final int[] cols;
+		private final int[] rows;
+		private final WritableImage image;
+
+		/**
+		 * @param showMarks whether to draw the marks at all
+		 * @param outline outline the marks on a view that doesn't show them itself
+		 */
+		Frame(int size, View view, boolean showMarks, boolean outline) {
+			this.size = size;
+			this.view = view;
+			this.outline = outline;
+			this.marks = showMarks && loaded.mask != null && (view == View.KEPT || outline);
+			this.image = new WritableImage(size, size);
+			var slide = size < 300 ? loaded.raw : loaded.full;
+			this.base = draw(switch (view) {
+				case KEPT, RAW -> slide;
+				case FINAL -> finalTile();
+				case CHANGE -> change();
+			}, size, zoom, viewX, viewY).getRGB(0, 0, size, size, null, 0, size);
+			int w = loaded.mask == null ? 1 : loaded.mask.getWidth();
+			int h = loaded.mask == null ? 1 : loaded.mask.getHeight();
+			this.cols = new int[size];
+			this.rows = new int[size];
 			for (int i = 0; i < size; i++) {
-				cols[i] = Math.clamp((int)((x + (i + 0.5) / (size * zoom)) * w), 0, w - 1);
-				rows[i] = Math.clamp((int)((y + (i + 0.5) / (size * zoom)) * h), 0, h - 1);
-			}
-			var layer = new int[size * size];
-			var colors = new int[size * size];
-			for (int i = 0; i < layer.length; i++) {
-				int at = rows[i / size] * w + cols[i % size];
-				layer[i] = Layer.of(mask[at], found[at]).ordinal();
-				colors[i] = maskColor(mask[at]);
-			}
-			draw(px, layer, colors, size, view, outline);
-			if (size * zoom / w >= GRID_PX) {
-				for (int i = 0; i < px.length; i++) {
-					int at = i % size;
-					int row = i / size;
-					if (at > 0 && cols[at] != cols[at - 1] || row > 0 && rows[row] != rows[row - 1])
-						px[i] = mix(px[i], 0x808080, 0.3);
-				}
+				cols[i] = Math.clamp((int)((viewX + (i + 0.5) / (size * zoom)) * w), 0, w - 1);
+				rows[i] = Math.clamp((int)((viewY + (i + 0.5) / (size * zoom)) * h), 0, h - 1);
 			}
 		}
-		out.setRGB(0, 0, size, size, px, 0, size);
-		return out;
+
+		/** Whether drawing changes only the marks on the picture, not the picture itself. */
+		boolean canUpdate() {
+			return view == View.KEPT || view == View.RAW;
+		}
+
+		/** Draw a part of the picture again, with the marks as they are now. */
+		void render(int left, int top, int right, int bottom) {
+			left = Math.max(0, left);
+			top = Math.max(0, top);
+			right = Math.min(size, right);
+			bottom = Math.min(size, bottom);
+			if (left >= right || top >= bottom)
+				return;
+			// What is around the part, which its outlines depend on
+			int x0 = Math.max(0, left - REACH);
+			int y0 = Math.max(0, top - REACH);
+			int w = Math.min(size, right + REACH) - x0;
+			int h = Math.min(size, bottom + REACH) - y0;
+			var px = new int[w * h];
+			for (int y = 0; y < h; y++)
+				System.arraycopy(base, (y0 + y) * size + x0, px, y * w, w);
+			if (marks) {
+				int mx = cols[x0];
+				int my = rows[y0];
+				int mw = cols[x0 + w - 1] - mx + 1;
+				int mh = rows[y0 + h - 1] - my + 1;
+				int[] mask = marks().getRaster().getSamples(mx, my, mw, mh, 0, (int[])null);
+				int[] found = loaded.found.getRaster().getSamples(mx, my, mw, mh, 0, (int[])null);
+				var layer = new int[w * h];
+				var colors = new int[w * h];
+				for (int y = 0; y < h; y++) {
+					int from = (rows[y0 + y] - my) * mw - mx;
+					for (int x = 0; x < w; x++) {
+						int at = from + cols[x0 + x];
+						layer[y * w + x] = Layer.of(mask[at], found[at]).ordinal();
+						colors[y * w + x] = maskColor(mask[at]);
+					}
+				}
+				draw(px, layer, colors, w, h, x0, y0, size >= 300 ? 2 : 1, view, outline);
+				if (size * zoom / loaded.mask.getWidth() >= GRID_PX) {
+					for (int y = 0; y < h; y++) {
+						for (int x = 0; x < w; x++) {
+							int ax = x0 + x;
+							int ay = y0 + y;
+							if (ax > 0 && cols[ax] != cols[ax - 1] || ay > 0 && rows[ay] != rows[ay - 1])
+								px[y * w + x] = mix(px[y * w + x], 0x808080, 0.3);
+						}
+					}
+				}
+			}
+			image.getPixelWriter().setPixels(left, top, right - left, bottom - top, PixelFormat.getIntArgbInstance(), px,
+					(top - y0) * w + left - x0, w);
+		}
 	}
 
 	/**
@@ -1118,34 +1191,36 @@ class TileWindow {
 	 *
 	 * @param layer the {@link Layer} of every pixel, by its ordinal
 	 * @param maskColors the {@link #maskColor(int)} of every pixel
+	 * @param x0 where the left of the pixels is on the whole picture, so that stripes line up
+	 * @param y0 where their top is
+	 * @param d width of the lines
 	 */
-	private static void draw(int[] px, int[] layer, int[] maskColors, int size, View view, boolean outline) {
+	private static void draw(int[] px, int[] layer, int[] maskColors, int w, int h, int x0, int y0, int d, View view,
+			boolean outline) {
 		int masked = Layer.MASKED.ordinal();
 		int blood = Layer.BLOOD.ordinal();
-		// Lines 2 pixels wide on the large picture, 1 on the small ones
-		int d = size >= 300 ? 2 : 1;
 		// Blood is often many specks: outlined one by one they hide the tissue, so small ones are left out
-		var bloodArea = view == View.KEPT ? smooth(layer, size, blood, 2 * d) : null;
+		var bloodArea = view == View.KEPT ? smooth(layer, w, h, blood, 2 * d) : null;
 		for (int i = 0; i < px.length; i++) {
-			int x = i % size;
-			int y = i / size;
+			int x = i % w;
+			int y = i / w;
 			int c = layer[i];
 			int rgb = px[i];
 			switch (view) {
 				case KEPT -> {
 					if (c == masked) {
 						rgb = mix(grey(rgb), 0xFFFFFF, 0.55);
-						if ((x + y) / (3 * d) % 3 == 0)
+						if ((x + x0 + y + y0) / (3 * d) % 3 == 0)
 							rgb = mix(rgb, maskColors[i], 0.55);
-						if (isEdge(layer, size, x, y, d))
+						if (isEdge(layer, w, h, x, y, d))
 							rgb = maskColors[i];
 					} else {
 						if (bloodArea[i])
-							rgb = isEdge(bloodArea, size, x, y, d) ? Layer.BLOOD.color : mix(rgb, Layer.BLOOD.color, 0.15);
+							rgb = isEdge(bloodArea, w, h, x, y, d) ? Layer.BLOOD.color : mix(rgb, Layer.BLOOD.color, 0.15);
 					}
 				}
 				default -> {
-					if (outline && (c == masked || c == blood) && isEdge(layer, size, x, y, d))
+					if (outline && (c == masked || c == blood) && isEdge(layer, w, h, x, y, d))
 						rgb = c == masked ? maskColors[i] : Layer.BLOOD.color;
 				}
 			}
@@ -1154,36 +1229,36 @@ class TileWindow {
 	}
 
 	/** Whether a pixel is within d pixels of one of another layer, on the same row or column. */
-	private static boolean isEdge(int[] layer, int size, int x, int y, int d) {
-		int c = layer[y * size + x];
-		return layer[y * size + Math.max(0, x - d)] != c || layer[y * size + Math.min(size - 1, x + d)] != c
-				|| layer[Math.max(0, y - d) * size + x] != c || layer[Math.min(size - 1, y + d) * size + x] != c;
+	private static boolean isEdge(int[] layer, int w, int h, int x, int y, int d) {
+		int c = layer[y * w + x];
+		return layer[y * w + Math.max(0, x - d)] != c || layer[y * w + Math.min(w - 1, x + d)] != c
+				|| layer[Math.max(0, y - d) * w + x] != c || layer[Math.min(h - 1, y + d) * w + x] != c;
 	}
 
 	/** Whether a pixel inside an area is within d pixels of its edge. */
-	private static boolean isEdge(boolean[] area, int size, int x, int y, int d) {
-		return area[y * size + x] && (!area[y * size + Math.max(0, x - d)] || !area[y * size + Math.min(size - 1, x + d)]
-				|| !area[Math.max(0, y - d) * size + x] || !area[Math.min(size - 1, y + d) * size + x]);
+	private static boolean isEdge(boolean[] area, int w, int h, int x, int y, int d) {
+		return area[y * w + x] && (!area[y * w + Math.max(0, x - d)] || !area[y * w + Math.min(w - 1, x + d)]
+				|| !area[Math.max(0, y - d) * w + x] || !area[Math.min(h - 1, y + d) * w + x]);
 	}
 
 	/** The pixels of a layer, smoothed: a pixel is in it if most of those within r of it are. */
-	static boolean[] smooth(int[] layer, int size, int c, int r) {
-		var sum = new int[(size + 1) * (size + 1)];
-		int n = size + 1;
-		for (int y = 0; y < size; y++) {
-			for (int x = 0; x < size; x++)
-				sum[(y + 1) * n + x + 1] = (layer[y * size + x] == c ? 1 : 0) + sum[y * n + x + 1] + sum[(y + 1) * n + x]
+	static boolean[] smooth(int[] layer, int w, int h, int c, int r) {
+		var sum = new int[(w + 1) * (h + 1)];
+		int n = w + 1;
+		for (int y = 0; y < h; y++) {
+			for (int x = 0; x < w; x++)
+				sum[(y + 1) * n + x + 1] = (layer[y * w + x] == c ? 1 : 0) + sum[y * n + x + 1] + sum[(y + 1) * n + x]
 						- sum[y * n + x];
 		}
-		var in = new boolean[size * size];
-		for (int y = 0; y < size; y++) {
-			for (int x = 0; x < size; x++) {
+		var in = new boolean[w * h];
+		for (int y = 0; y < h; y++) {
+			for (int x = 0; x < w; x++) {
 				int x0 = Math.max(0, x - r);
 				int y0 = Math.max(0, y - r);
-				int x1 = Math.min(size, x + r + 1);
-				int y1 = Math.min(size, y + r + 1);
+				int x1 = Math.min(w, x + r + 1);
+				int y1 = Math.min(h, y + r + 1);
 				int count = sum[y1 * n + x1] - sum[y0 * n + x1] - sum[y1 * n + x0] + sum[y0 * n + x0];
-				in[y * size + x] = 2 * count > (x1 - x0) * (y1 - y0);
+				in[y * w + x] = 2 * count > (x1 - x0) * (y1 - y0);
 			}
 		}
 		return in;
@@ -1393,7 +1468,11 @@ class TileWindow {
 			drawValue = tool == Tool.ERASE || e.getButton() == MouseButton.SECONDARY ? 0 : mark();
 			drawing = true;
 			outlined = true;
+			// Once in full: the marks may have been hidden, or those of the rules
+			refreshLarge();
 			stroke(e);
+			flush();
+			painter.start();
 		});
 		canvas.addEventHandler(MouseEvent.MOUSE_DRAGGED, e -> {
 			moveCursor(e);
@@ -1411,6 +1490,7 @@ class TileWindow {
 			if (!drawing)
 				return;
 			drawing = false;
+			painter.stop();
 			saveMask();
 			refresh();
 		});
@@ -1454,29 +1534,64 @@ class TileWindow {
 		cursor.setCenterY(e.getY());
 	}
 
-	/** Draw from the last position to this one. */
+	/** Draw from the last position to this one. The picture is updated by {@link #flush()}. */
 	private void stroke(MouseEvent e) {
 		double left = viewX * VIEW * zoom;
 		double top = viewY * VIEW * zoom;
+		var mask = loaded.mask;
 		if (selectedTool() == Tool.WAND) {
 			if (wandImage == null)
 				wandImage = new Wand(loaded.raw);
 			double scale = SIZE / (VIEW * zoom);
 			// Often enough that a fast drag leaves no gaps
-			int steps = 1 + (int)(Math.hypot(e.getX() - lastX, e.getY() - lastY) / 10);
+			int steps = Math.max(1, (int)Math.ceil(Math.hypot(e.getX() - lastX, e.getY() - lastY) / 10));
 			for (int i = 1; i <= steps; i++) {
 				double x = lastX + (e.getX() - lastX) * i / steps;
 				double y = lastY + (e.getY() - lastY) * i / steps;
-				wandImage.select((left + x) * scale, (top + y) * scale, wand.getValue() * scale, loaded.mask, drawValue);
+				var changed = wandImage.select((left + x) * scale, (top + y) * scale, wand.getValue() * scale, mask,
+						drawValue);
+				if (changed != null)
+					changed(changed.getMinX(), changed.getMinY(), changed.getMaxX(), changed.getMaxY());
 			}
 		} else {
-			double scale = loaded.mask.getWidth() / (VIEW * zoom);
-			paintLine(loaded.mask, (left + lastX) * scale, (top + lastY) * scale, (left + e.getX()) * scale, (top + e.getY()) * scale,
-					brush.getValue() * scale, drawValue);
+			double scale = mask.getWidth() / (VIEW * zoom);
+			double x0 = (left + lastX) * scale;
+			double y0 = (top + lastY) * scale;
+			double x1 = (left + e.getX()) * scale;
+			double y1 = (top + e.getY()) * scale;
+			double radius = brush.getValue() * scale;
+			paintLine(mask, x0, y0, x1, y1, radius, drawValue);
+			changed(Math.min(x0, x1) - radius - 1, Math.min(y0, y1) - radius - 1, Math.max(x0, x1) + radius + 1,
+					Math.max(y0, y1) + radius + 1);
 		}
 		lastX = e.getX();
 		lastY = e.getY();
-		refreshLarge();
+	}
+
+	/** Note that the marks changed within these pixels of theirs. */
+	private void changed(double left, double top, double right, double bottom) {
+		double scale = VIEW * zoom / loaded.mask.getWidth();
+		var area = new Rectangle2D.Double(left * scale - viewX * VIEW * zoom, top * scale - viewY * VIEW * zoom,
+				(right - left) * scale, (bottom - top) * scale);
+		if (dirty == null)
+			dirty = area;
+		else
+			dirty.add(area);
+	}
+
+	/** Show what was drawn since last time. */
+	private void flush() {
+		if (dirty == null || loaded == null || frame == null)
+			return;
+		if (!frame.canUpdate()) {
+			// The picture itself follows from the marks here, so all of it is made again
+			refreshLarge();
+			return;
+		}
+		var area = dirty;
+		dirty = null;
+		frame.render((int)Math.floor(area.getMinX()) - REACH, (int)Math.floor(area.getMinY()) - REACH,
+				(int)Math.ceil(area.getMaxX()) + REACH, (int)Math.ceil(area.getMaxY()) + REACH);
 	}
 
 	/** Set every pixel on the line or within a radius of it to a value. */
