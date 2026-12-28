@@ -3,6 +3,7 @@ package qupath.lib.extension.tilereview;
 import java.util.ArrayList;
 import java.util.List;
 
+import javafx.application.Platform;
 import javafx.geometry.Bounds;
 import javafx.geometry.Point2D;
 import javafx.scene.Cursor;
@@ -66,8 +67,9 @@ class SelectableText extends StackPane {
 		clear();
 		var text = textAt(e);
 		anchor = text == null ? null : placeIn(text, e.getSceneX(), e.getSceneY());
+		// The scroll pane around takes the focus on the same press, and Ctrl+C would go to it: take it after
 		if (anchor != null)
-			requestFocus();
+			Platform.runLater(this::requestFocus);
 	}
 
 	private void dragged(MouseEvent e) {

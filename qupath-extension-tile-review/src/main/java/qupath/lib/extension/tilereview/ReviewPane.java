@@ -187,6 +187,8 @@ class ReviewPane {
 	private final Label summary = wrapped("");
 	/** Increased whenever another review (or none) is wanted, so that one still being read is not shown. */
 	private int loading;
+	/** Whether a review is being read in the background. */
+	private boolean reading;
 	private Path jobSlide;
 
 	private QuPathViewer viewer;
@@ -1088,21 +1090,25 @@ class ReviewPane {
 		// Reading the review takes longer than showing the slide, which shouldn't wait for it
 		show("");
 		int id = ++loading;
+		reading = true;
 		Thread.ofPlatform().name("tile-review-load").daemon().start(() -> {
 			try {
 				var review = new SlideReview(path);
 				boolean outOfDate = make && isOutOfDate(review);
 				Platform.runLater(() -> {
-					if (id == loading)
+					if (id == loading) {
+						reading = false;
 						open(review, outOfDate, make, slide, server, path);
-					else
+					} else
 						closeQuietly(review);
 				});
 			} catch (IOException | RuntimeException e) {
 				logger.error("Could not read {}", path, e);
 				Platform.runLater(() -> {
-					if (id == loading)
+					if (id == loading) {
+						reading = false;
 						show("Could not read " + path + ": " + e.getMessage(), makeNow);
+					}
 				});
 			}
 		});
@@ -1258,6 +1264,7 @@ class ReviewPane {
 
 	private void unload() {
 		loading++;
+		reading = false;
 		window.hide();
 		stopChecking();
 		corrections = null;
@@ -1566,9 +1573,9 @@ class ReviewPane {
 			startTodo();
 		} else {
 			if (todo.left(slideName()) > 0) {
-				if (job != null) {
-					// Starts once the review is made
-					todoSlide = jobSlide;
+				if (overlay == null && isReviewComing()) {
+					// Starts once the review is here. Passing it over now would leave its tiles undone
+					todoSlide = currentSlide();
 					return;
 				}
 				// Its review or corrections can't be used, which the tab says
@@ -1576,6 +1583,12 @@ class ReviewPane {
 			}
 			nextTodoSlide();
 		}
+	}
+
+	/** Whether the review of the open slide is being read, made or prepared. */
+	private boolean isReviewComing() {
+		var slide = currentSlide();
+		return reading || job != null || preparer != null && slide != null && slide.equals(preparer.current());
 	}
 
 	/** Go through the listed tiles of the open slide, and then on to the next one. */
