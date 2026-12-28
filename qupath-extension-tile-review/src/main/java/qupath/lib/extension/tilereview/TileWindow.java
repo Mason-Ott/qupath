@@ -97,12 +97,12 @@ class TileWindow {
 	}
 
 	/**
-	 * What the tile is made of, as the marks shown say. Tissue and blood are what the model gets. Glass is not
+	 * What the tile is made of, as the marks shown say. Tissue, blood included, is what the model gets. Glass is not
 	 * shown: it is the rest of the tile, and masking it made no difference. The colours were
-	 * chosen by the user: a colour per kind for what is masked, gold for blood, which stands out from H&amp;E.
+	 * chosen by the user: a colour per kind for what is masked.
 	 */
 	enum Layer {
-		TISSUE("Tissue kept", 0xC0709C), BLOOD("Blood", 0xF2B705), MASKED("Masked", 0x00E5FF), GLASS("Glass", 0x9AA5B1);
+		TISSUE("Tissue kept", 0xC0709C), MASKED("Masked", 0x00E5FF), GLASS("Glass", 0x9AA5B1);
 
 		final String label;
 		final int color;
@@ -114,8 +114,7 @@ class TileWindow {
 
 		/** @param found the bits of {@link SlideReview} */
 		static Layer of(int mark, int found) {
-			return Corrections.isMasked(mark) ? MASKED : (found & SlideReview.GLASS) != 0 ? GLASS
-					: mark == Corrections.BLOOD ? BLOOD : TISSUE;
+			return Corrections.isMasked(mark) ? MASKED : (found & SlideReview.GLASS) != 0 ? GLASS : TISSUE;
 		}
 
 		String css() {
@@ -241,7 +240,6 @@ class TileWindow {
 	private final ToggleButton blackPen = new ToggleButton("Black pen  (B)");
 	private final ToggleButton colouredPen = new ToggleButton("Coloured pen  (C)");
 	private final ToggleButton fold = new ToggleButton("Fold  (F)");
-	private final ToggleButton blood = new ToggleButton("Blood  (R)");
 	private final Label result = new Label();
 	private final Label zoomText = new Label();
 	private final Label help = new Label();
@@ -538,19 +536,18 @@ class TileWindow {
 		}
 		// RadioButtons in effect: one is always chosen
 		var marks = new ToggleGroup();
-		for (var button : List.of(blackPen, colouredPen, fold, nonTissue, blood)) {
+		for (var button : List.of(blackPen, colouredPen, fold, nonTissue)) {
 			button.setFocusTraversable(false);
 			button.setToggleGroup(marks);
 			button.setMaxWidth(Double.MAX_VALUE);
 			button.setUserData(button == blackPen ? Corrections.BLACK_PEN : button == colouredPen ? Corrections.COLOURED_PEN
-					: button == fold ? Corrections.FOLD : button == blood ? Corrections.BLOOD : Corrections.MASKED);
+					: button == fold ? Corrections.FOLD : Corrections.MASKED);
 			HBox.setHgrow(button, Priority.ALWAYS);
 		}
 		blackPen.setTooltip(new Tooltip("Masked, so the model sees white"));
 		colouredPen.setTooltip(new Tooltip("Blue, green or red pen: masked"));
 		fold.setTooltip(new Tooltip("Folded tissue: masked"));
 		nonTissue.setTooltip(new Tooltip("Debris, fibres and anything else that is not tissue: masked"));
-		blood.setTooltip(new Tooltip("Kept, but left out of the stain normalisation"));
 		marks.selectedToggleProperty().addListener((v, o, n) -> {
 			if (n == null) {
 				o.setSelected(true);
@@ -559,7 +556,7 @@ class TileWindow {
 			for (var toggle : marks.getToggles()) {
 				var button = (ToggleButton)toggle;
 				int mark = (int)button.getUserData();
-				int color = mark == Corrections.BLOOD ? Layer.BLOOD.color : maskColor(mark);
+				int color = maskColor(mark);
 				// Each button has its colour along the bottom, and is filled with it when chosen
 				button.setStyle(button.isSelected()
 						? String.format(Locale.ROOT, "-fx-base: #%06x; -fx-font-weight: bold;", color)
@@ -574,7 +571,7 @@ class TileWindow {
 		size.visibleProperty().bind(brush.visibleProperty().or(wand.visibleProperty()));
 		size.setAlignment(Pos.CENTER_LEFT);
 		help.setWrapText(true);
-		drawTools.getChildren().setAll(new HBox(6, blackPen, colouredPen, fold), new HBox(6, nonTissue, blood), row, size, help,
+		drawTools.getChildren().setAll(new HBox(6, blackPen, colouredPen, fold), new HBox(6, nonTissue), row, size, help,
 				new HBox(6, hide, button("Undo", "Ctrl+Z", this::undo)),
 				new HBox(6, button("Reset to rules", "Back to what the rules marked", this::resetMask),
 						button("Clear all", "Remove every mark, to start from nothing", this::clearMask),
@@ -657,9 +654,6 @@ class TileWindow {
 				}
 				case F -> {
 					fold.setSelected(true);
-				}
-				case R -> {
-					blood.setSelected(true);
 				}
 				case W -> {
 					choose(Tool.WAND);
@@ -1204,9 +1198,6 @@ class TileWindow {
 	private static void draw(int[] px, int[] layer, int[] maskColors, int w, int h, int x0, int y0, int d, View view,
 			boolean outline) {
 		int masked = Layer.MASKED.ordinal();
-		int blood = Layer.BLOOD.ordinal();
-		// Blood is often many specks: outlined one by one they hide the tissue, so small ones are left out
-		var bloodArea = view == View.KEPT ? smooth(layer, w, h, blood, 2 * d) : null;
 		for (int i = 0; i < px.length; i++) {
 			int x = i % w;
 			int y = i / w;
@@ -1220,14 +1211,11 @@ class TileWindow {
 							rgb = mix(rgb, maskColors[i], 0.55);
 						if (isEdge(layer, w, h, x, y, d))
 							rgb = maskColors[i];
-					} else {
-						if (bloodArea[i])
-							rgb = isEdge(bloodArea, w, h, x, y, d) ? Layer.BLOOD.color : mix(rgb, Layer.BLOOD.color, 0.15);
 					}
 				}
 				default -> {
-					if (outline && (c == masked || c == blood) && isEdge(layer, w, h, x, y, d))
-						rgb = c == masked ? maskColors[i] : Layer.BLOOD.color;
+					if (outline && c == masked && isEdge(layer, w, h, x, y, d))
+						rgb = maskColors[i];
 				}
 			}
 			px[i] = rgb;
@@ -1239,35 +1227,6 @@ class TileWindow {
 		int c = layer[y * w + x];
 		return layer[y * w + Math.max(0, x - d)] != c || layer[y * w + Math.min(w - 1, x + d)] != c
 				|| layer[Math.max(0, y - d) * w + x] != c || layer[Math.min(h - 1, y + d) * w + x] != c;
-	}
-
-	/** Whether a pixel inside an area is within d pixels of its edge. */
-	private static boolean isEdge(boolean[] area, int w, int h, int x, int y, int d) {
-		return area[y * w + x] && (!area[y * w + Math.max(0, x - d)] || !area[y * w + Math.min(w - 1, x + d)]
-				|| !area[Math.max(0, y - d) * w + x] || !area[Math.min(h - 1, y + d) * w + x]);
-	}
-
-	/** The pixels of a layer, smoothed: a pixel is in it if most of those within r of it are. */
-	static boolean[] smooth(int[] layer, int w, int h, int c, int r) {
-		var sum = new int[(w + 1) * (h + 1)];
-		int n = w + 1;
-		for (int y = 0; y < h; y++) {
-			for (int x = 0; x < w; x++)
-				sum[(y + 1) * n + x + 1] = (layer[y * w + x] == c ? 1 : 0) + sum[y * n + x + 1] + sum[(y + 1) * n + x]
-						- sum[y * n + x];
-		}
-		var in = new boolean[w * h];
-		for (int y = 0; y < h; y++) {
-			for (int x = 0; x < w; x++) {
-				int x0 = Math.max(0, x - r);
-				int y0 = Math.max(0, y - r);
-				int x1 = Math.min(w, x + r + 1);
-				int y1 = Math.min(h, y + r + 1);
-				int count = sum[y1 * n + x1] - sum[y0 * n + x1] - sum[y1 * n + x0] + sum[y0 * n + x0];
-				in[y * w + x] = 2 * count > (x1 - x0) * (y1 - y0);
-			}
-		}
-		return in;
 	}
 
 	private static int mix(int rgb, int color, double amount) {
@@ -1354,8 +1313,7 @@ class TileWindow {
 		}
 		double n = found.getWidth() * found.getHeight();
 		var parts = new ArrayList<Part>();
-		parts.add(new Part("Tissue", Layer.TISSUE.css(), counts[0] / n));
-		parts.add(new Part("Blood", Layer.BLOOD.css(), counts[Corrections.BLOOD] / n));
+		parts.add(new Part("Tissue", Layer.TISSUE.css(), (counts[0] + counts[Corrections.BLOOD]) / n));
 		var kinds = Map.of("Black", Corrections.BLACK_PEN, "Coloured", Corrections.COLOURED_PEN, "Fold",
 				Corrections.FOLD, "Other", Corrections.MASKED);
 		for (var name : List.of("Black", "Coloured", "Fold", "Other"))
@@ -1523,7 +1481,7 @@ class TileWindow {
 	}
 
 	private int mark() {
-		for (var button : List.of(blackPen, colouredPen, fold, blood)) {
+		for (var button : List.of(blackPen, colouredPen, fold)) {
 			if (button.isSelected())
 				return (int)button.getUserData();
 		}

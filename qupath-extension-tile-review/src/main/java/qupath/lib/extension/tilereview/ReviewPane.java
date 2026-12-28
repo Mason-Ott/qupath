@@ -533,7 +533,7 @@ class ReviewPane {
 				{"Enter or M", "The marks are right: next tile"},
 				{"Backspace", "Back to the last tile"},
 				{"B, C, F", "Mark as black pen, coloured pen, fold"},
-				{"N, R", "Mark as other not tissue, or as blood"},
+				{"N", "Mark as other not tissue"},
 				{"W, P, E, H", "Wand, pen, eraser, move"},
 				{"V (hold)", "Hide the marks"},
 				{"Ctrl + scroll", "Size of the tool"},

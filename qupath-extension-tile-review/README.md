@@ -103,7 +103,7 @@ still read. **Settings > Make slide folders** turns them into slide folders, kee
 
 In the tile window, correct what is **marked**; there is no need to say whether to keep the tile. Mark **black pen**
 (`B`), **coloured pen** (`C`), **folds** (`F`) and **other** things that are not tissue, such as debris and fibres
-(`N`): all are masked. **Blood** (`R`) is kept but left out of the stain normalisation. What the rules mask shows as
+(`N`): all are masked. Blood is tissue and needs no mark. What the rules mask shows as
 "other" until you paint it as something else. Versions of this extension without these kinds read black pen, coloured
 pen and fold marks as tissue, so update them before opening such marks. Whether the tile should be kept follows from how much tissue your marks leave, compared with
 `min_tissue_after_masking` in the config, and shows as you draw. Blurred tiles stay dropped, whatever you mark.
@@ -123,7 +123,7 @@ of the slide opened last. Stop at any time: it goes on where you left off.
   click or drag. There is also a pen (`P`) and an eraser (`E`), and the right button always erases. `Ctrl` and
   scrolling changes the size, which is a size on screen: zoomed in, the tools are finer. `Ctrl+Z` undoes.
 - **Pictures**: the large one, where you draw, shows **Marks** (masked parts greyed with stripes in the colour of
-  their kind, blood outlined in gold), **Raw**, **Final** or **Colour change**; the left and right arrow keys go
+  their kind), **Raw**, **Final** or **Colour change**; the left and right arrow keys go
   through them. Holding `V` hides the marks and holding `Space` shows the raw tile. Below it, a bar and its key show how much of the tile is what, then the raw
   tile and the final ones of the rules and of your marks: click one to see it large.
 - **Around this tile**: on the right, the 5 by 5 tiles around it or the whole slide, with a box on the tile.
