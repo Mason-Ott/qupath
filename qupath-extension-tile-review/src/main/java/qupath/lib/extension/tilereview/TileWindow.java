@@ -227,7 +227,7 @@ class TileWindow {
 	private final HBox bar = new HBox(2);
 	/** What the colours of the bar mean. */
 	private final FlowPane key = new FlowPane(7, 2);
-	/** Small pictures of the raw tile, and of the final one of the rules and of the user's marks. */
+	/** Small pictures of the final tile of the rules and of the user's marks. */
 	private final HBox results = new HBox(8);
 	/** The tile and what is around it on the slide. */
 	private final ImageView around = new ImageView();
@@ -1407,7 +1407,6 @@ class TileWindow {
 			return;
 		var yours = corrected(review, current, loaded.finalTile, loaded.small, loaded.rules, loaded.mask);
 		results.getChildren().setAll(
-				result("Raw", loaded.small, shown == View.RAW, () -> show(View.RAW)),
 				result("Rules give", loaded.finalTile, shown == View.FINAL && !mine.get(), () -> showFinal(false)),
 				result("Yours give", yours, shown == View.FINAL && mine.get(), () -> showFinal(true)));
 	}

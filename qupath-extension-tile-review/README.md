@@ -125,8 +125,8 @@ of the slide opened last. Stop at any time: it goes on where you left off.
 - **Pictures**: the large one, where you draw, shows **Raw** or **Final**; the left and right arrow keys switch.
   What is masked is outlined on both, in the colour of its kind, and the tissue under it stays visible. `X` switches
   between the rules' marks and yours. Holding `V` hides the outlines and holding `Space` shows the raw tile.
-  Below it, a bar and its key show how much of the tile is what, then the raw
-  tile and the final ones of the rules and of your marks: click one to see it large.
+  Below it, a bar and its key show how much of the tile is what, then the final
+  tiles of the rules and of your marks: click one to see it large.
 - **Around this tile**: on the right, the 5 by 5 tiles around it or the whole slide, with a box on the tile.
 - **Why**: on the right, the result, why in one sentence, and every check with a limit: its value, a bar with a mark
   at the limit, and a tick or cross. Measurements without a limit are listed below them.
