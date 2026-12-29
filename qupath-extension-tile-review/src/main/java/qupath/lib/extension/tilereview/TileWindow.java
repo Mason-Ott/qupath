@@ -4,6 +4,7 @@ import java.awt.geom.Rectangle2D;
 import javafx.scene.image.WritableImage;
 import javafx.scene.image.PixelFormat;
 import javafx.animation.AnimationTimer;
+import javafx.animation.PauseTransition;
 import java.util.Map;
 import javafx.util.Duration;
 import javafx.scene.control.TitledPane;
@@ -232,6 +233,14 @@ class TileWindow {
 	private final HBox results = new HBox(8);
 	/** The tile and what is around it on the slide. */
 	private final ImageView around = new ImageView();
+	/** The square of the slide the surroundings show: its left, top and side, in pixels of the slide. */
+	private double aroundX, aroundY, aroundSpan;
+	/** The square the picture of them was read for, which may be an earlier one while the next is read. */
+	private double readX, readY, readSpan;
+	/** Counts what was asked for, so that only the newest is read. */
+	private volatile int aroundWanted;
+	/** Read again once zooming or dragging has paused. */
+	private final PauseTransition aroundPause = new PauseTransition(Duration.millis(100));
 	private final ToggleButton wholeSlide = new ToggleButton("Whole slide");
 	private final Button hide = new Button("Hold to hide marks  (V)");
 	private final VBox maskTools = new VBox(8);
@@ -411,36 +420,114 @@ class TileWindow {
 		group.selectedToggleProperty().addListener((v, o, n) -> {
 			if (n == null)
 				o.setSelected(true);
-			else
-				loadAround();
 		});
-		around.setFitWidth(AROUND);
-		around.setFitHeight(AROUND);
-		around.setPreserveRatio(true);
-		var frame = new StackPane(around);
+		var frame = new Pane(around);
 		frame.setMinSize(AROUND, AROUND);
+		frame.setMaxSize(AROUND, AROUND);
+		frame.setClip(new Rectangle(AROUND, AROUND));
+		frame.setCursor(Cursor.OPEN_HAND);
+		Tooltip.install(frame, new Tooltip("Scroll to zoom, drag to move, double-click to go back"));
+		installAroundMouse(frame);
+		aroundPause.setOnFinished(e -> readAroundNow());
+		// Choosing the one that is chosen goes back to it as well
+		for (var button : List.of(nearby, wholeSlide))
+			button.setOnAction(e -> loadAround());
 		var top = new HBox(8, heading("Around this tile"), new HBox(nearby, wholeSlide));
 		top.setAlignment(Pos.CENTER_LEFT);
 		return new VBox(6, top, frame);
 	}
 
-	/** Read the surroundings of the current tile. The box on the picture is the tile. */
+	private void installAroundMouse(Pane frame) {
+		var last = new double[2];
+		frame.addEventHandler(MouseEvent.MOUSE_PRESSED, e -> {
+			last[0] = e.getX();
+			last[1] = e.getY();
+			frame.setCursor(Cursor.CLOSED_HAND);
+			if (e.getClickCount() == 2)
+				loadAround();
+		});
+		frame.addEventHandler(MouseEvent.MOUSE_DRAGGED, e -> {
+			double perPixel = aroundSpan / AROUND;
+			moveAround(aroundX - (e.getX() - last[0]) * perPixel, aroundY - (e.getY() - last[1]) * perPixel,
+					aroundSpan);
+			last[0] = e.getX();
+			last[1] = e.getY();
+		});
+		frame.addEventHandler(MouseEvent.MOUSE_RELEASED, e -> frame.setCursor(Cursor.OPEN_HAND));
+		frame.addEventHandler(ScrollEvent.SCROLL, e -> {
+			e.consume();
+			if (e.getDeltaY() == 0 || current == null || server == null)
+				return;
+			// One step of a mouse wheel is 40. What is under the mouse stays there
+			double span = Math.clamp(aroundSpan * Math.exp(-e.getDeltaY() / 200), review.tilePx,
+					Math.max(review.tilePx, Math.max(server.getWidth(), server.getHeight())));
+			double change = (aroundSpan - span) / AROUND;
+			moveAround(aroundX + e.getX() * change, aroundY + e.getY() * change, span);
+		});
+	}
+
+	/** Show another square of the slide: at once from the picture there is, then read anew. */
+	private void moveAround(double x, double y, double span) {
+		if (current == null || server == null)
+			return;
+		// The middle stays on the slide
+		aroundX = Math.clamp(x, -span / 2, server.getWidth() - span / 2);
+		aroundY = Math.clamp(y, -span / 2, server.getHeight() - span / 2);
+		aroundSpan = span;
+		placeAround();
+		aroundPause.playFromStart();
+	}
+
+	private void placeAround() {
+		double scale = AROUND / aroundSpan;
+		around.setLayoutX((readX - aroundX) * scale);
+		around.setLayoutY((readY - aroundY) * scale);
+		around.setFitWidth(readSpan * scale);
+		around.setFitHeight(readSpan * scale);
+	}
+
+	/** Show the surroundings of the current tile as chosen: nearby, or the whole slide. */
 	private void loadAround() {
+		if (current == null || server == null)
+			return;
+		if (wholeSlide.isSelected()) {
+			aroundSpan = Math.max(server.getWidth(), server.getHeight());
+			aroundX = (server.getWidth() - aroundSpan) / 2;
+			aroundY = (server.getHeight() - aroundSpan) / 2;
+		} else {
+			aroundSpan = NEARBY * review.tilePx;
+			aroundX = current.x() - (NEARBY / 2) * review.tilePx;
+			aroundY = current.y() - (NEARBY / 2) * review.tilePx;
+		}
+		around.setImage(null);
+		aroundPause.stop();
+		readAroundNow();
+	}
+
+	/** Read the square shown. The box on the picture is the tile. */
+	private void readAroundNow() {
 		var tile = current;
 		var from = server;
 		var of = review;
 		if (tile == null || from == null)
 			return;
-		boolean whole = wholeSlide.isSelected();
-		around.setImage(null);
+		double x = aroundX;
+		double y = aroundY;
+		double span = aroundSpan;
+		int wanted = ++aroundWanted;
 		pool.execute(() -> {
-			if (current != tile)
+			if (wanted != aroundWanted || current != tile)
 				return;
 			try {
-				var picture = readAround(of, from, tile, whole);
+				var picture = readAround(of, from, tile, x, y, span);
 				Platform.runLater(() -> {
-					if (current == tile && whole == wholeSlide.isSelected())
-						around.setImage(SwingFXUtils.toFXImage(picture, null));
+					if (wanted != aroundWanted || current != tile)
+						return;
+					readX = x;
+					readY = y;
+					readSpan = span;
+					around.setImage(SwingFXUtils.toFXImage(picture, null));
+					placeAround();
 				});
 			} catch (IOException | RuntimeException e) {
 				logger.warn("Could not read around tile {}", tile.key(), e);
@@ -449,33 +536,32 @@ class TileWindow {
 	}
 
 	/**
-	 * The slide around a tile, or all of it, with a box around the tile.
+	 * A square of the slide, white where it is off the slide, with a box around the tile.
 	 *
-	 * @param whole the whole slide, rather than {@value #NEARBY} tiles across
+	 * @param x left of the square, in pixels of the slide
+	 * @param y its top
+	 * @param span its side
 	 */
-	static BufferedImage readAround(SlideReview review, ImageServer<BufferedImage> server, ReviewTile tile, boolean whole)
-			throws IOException {
-		int across = NEARBY * review.tilePx;
-		int x = whole ? 0 : tile.x() - (NEARBY / 2) * review.tilePx;
-		int y = whole ? 0 : tile.y() - (NEARBY / 2) * review.tilePx;
-		int w = whole ? server.getWidth() : across;
-		int h = whole ? server.getHeight() : across;
+	static BufferedImage readAround(SlideReview review, ImageServer<BufferedImage> server, ReviewTile tile, double x,
+			double y, double span) throws IOException {
 		// Twice the size on screen, so it stays sharp on fine screens
-		double downsample = Math.max(1, Math.max(w, h) / (2.0 * AROUND));
-		var out = new BufferedImage((int)Math.ceil(w / downsample), (int)Math.ceil(h / downsample),
-				BufferedImage.TYPE_INT_RGB);
+		double downsample = Math.max(1, span / (2.0 * AROUND));
+		int side = (int)Math.ceil(span / downsample);
+		var out = new BufferedImage(side, side, BufferedImage.TYPE_INT_RGB);
 		var g = out.createGraphics();
 		g.setColor(java.awt.Color.WHITE);
-		g.fillRect(0, 0, out.getWidth(), out.getHeight());
+		g.fillRect(0, 0, side, side);
 		// Only the part on the slide can be read
-		int left = Math.max(0, x);
-		int top = Math.max(0, y);
-		int right = Math.min(server.getWidth(), x + w);
-		int bottom = Math.min(server.getHeight(), y + h);
-		var region = server.readRegion(
-				RegionRequest.createInstance(server.getPath(), downsample, left, top, right - left, bottom - top));
-		g.drawImage(region, (int)((left - x) / downsample), (int)((top - y) / downsample),
-				(int)Math.ceil((right - left) / downsample), (int)Math.ceil((bottom - top) / downsample), null);
+		int left = (int)Math.max(0, x);
+		int top = (int)Math.max(0, y);
+		int right = (int)Math.min(server.getWidth(), Math.ceil(x + span));
+		int bottom = (int)Math.min(server.getHeight(), Math.ceil(y + span));
+		if (right > left && bottom > top) {
+			var region = server.readRegion(
+					RegionRequest.createInstance(server.getPath(), downsample, left, top, right - left, bottom - top));
+			g.drawImage(region, (int)((left - x) / downsample), (int)((top - y) / downsample),
+					(int)Math.ceil((right - left) / downsample), (int)Math.ceil((bottom - top) / downsample), null);
+		}
 		// A black and a white line, which is seen on any colour of pen
 		int size = (int)Math.max(6, review.tilePx / downsample);
 		int bx = (int)((tile.x() - x) / downsample + (review.tilePx / downsample - size) / 2);
