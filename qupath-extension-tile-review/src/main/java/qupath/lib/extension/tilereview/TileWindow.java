@@ -137,10 +137,8 @@ class TileWindow {
 
 	/** What the large picture shows. Left and right arrow go through them in this order. */
 	private enum View {
-		KEPT("Marks", "The parts in full colour are what the model gets"),
 		RAW("Raw", "The scan as it is"),
-		FINAL("Final", "What the model gets"),
-		CHANGE("Colour change", "Brighter: the colour changed more");
+		FINAL("Final", "What the model gets");
 
 		/** The text of its button. */
 		private final String label;
@@ -263,7 +261,7 @@ class TileWindow {
 	private Corrections corrections;
 	private ImageServer<BufferedImage> server;
 	private Loaded loaded;
-	private View shown = View.KEPT;
+	private View shown = View.RAW;
 	private boolean showRaw;
 	/** Whether the marks are left off the large picture, while the key or button for it is held. */
 	private boolean hidden;
@@ -272,8 +270,6 @@ class TileWindow {
 	private double viewX;
 	private double viewY;
 	private boolean panning;
-	/** Whether the marks are outlined on a picture that doesn't show them itself: once the user changes them there. */
-	private boolean outlined;
 	private boolean drawing;
 	private final ArrayDeque<BufferedImage> undo = new ArrayDeque<>();
 	private double lastX;
@@ -830,7 +826,6 @@ class TileWindow {
 		this.review = review;
 		this.corrections = corrections;
 		// The view chosen stays, so the user can go through tiles looking at one thing
-		outlined = false;
 		result.setVisible(false);
 		large.setImage(null);
 		bar.getChildren().clear();
@@ -1137,13 +1132,13 @@ class TileWindow {
 		if (loaded == null)
 			return;
 		var view = showRaw || loaded.mask == null ? View.RAW : shown;
-		frame = new Frame((int)VIEW, view, !hidden && !showRaw, outlined);
+		frame = new Frame((int)VIEW, view, !hidden && !showRaw);
 		frame.render(0, 0, frame.size, frame.size);
 		large.setImage(frame.image);
 		dirty = null;
-		caption.setText(showRaw ? "Raw (let go of Space to go back)"
-				: view == View.KEPT && hidden ? "Marks hidden while you hold V"
-				: view == View.KEPT && !mine.get() ? "The rules' marks" : view.caption);
+		caption.setText(showRaw ? "Raw without marks (let go of Space to go back)"
+				: hidden ? "Marks hidden while you hold V"
+				: view.label + (loaded.mask == null ? "" : mine.get() ? ", your marks" : ", the rules' marks"));
 	}
 
 	/** A picture as the model makes it, at a size, scaled and moved like the large picture. */
@@ -1164,13 +1159,6 @@ class TileWindow {
 		return out;
 	}
 
-	/** How much the stain normalisation changed the colours. */
-	private BufferedImage change() {
-		// At the size of the final tile, or the lost detail would hide the change of colour
-		return difference(scale(scale(whiteOut(loaded.raw, marks()), loaded.finalTile.getWidth()), SIZE),
-				scale(finalTile(), SIZE));
-	}
-
 	/**
 	 * The part of a view that is in sight, drawn at the size it is shown, so outlines stay thin: the picture
 	 * without the marks, and the marks drawn on it wherever asked.
@@ -1180,7 +1168,6 @@ class TileWindow {
 		private final int size;
 		private final View view;
 		private final boolean marks;
-		private final boolean outline;
 		/** The picture without marks. */
 		private final int[] base;
 		/** The column and row of the marks under each column and row of the picture. */
@@ -1190,19 +1177,16 @@ class TileWindow {
 
 		/**
 		 * @param showMarks whether to draw the marks at all
-		 * @param outline outline the marks on a view that doesn't show them itself
 		 */
-		Frame(int size, View view, boolean showMarks, boolean outline) {
+		Frame(int size, View view, boolean showMarks) {
 			this.size = size;
 			this.view = view;
-			this.outline = outline;
-			this.marks = showMarks && loaded.mask != null && (view == View.KEPT || outline);
+			this.marks = showMarks && loaded.mask != null;
 			this.image = new WritableImage(size, size);
 			var slide = size < 300 ? loaded.raw : loaded.full;
 			this.base = draw(switch (view) {
-				case KEPT, RAW -> slide;
+				case RAW -> slide;
 				case FINAL -> finalTile();
-				case CHANGE -> change();
 			}, size, zoom, viewX, viewY).getRGB(0, 0, size, size, null, 0, size);
 			int w = loaded.mask == null ? 1 : loaded.mask.getWidth();
 			int h = loaded.mask == null ? 1 : loaded.mask.getHeight();
@@ -1216,7 +1200,7 @@ class TileWindow {
 
 		/** Whether drawing changes only the marks on the picture, not the picture itself. */
 		boolean canUpdate() {
-			return view == View.KEPT || view == View.RAW;
+			return view == View.RAW;
 		}
 
 		/** Draw a part of the picture again, with the marks as they are now. */
@@ -1252,7 +1236,7 @@ class TileWindow {
 						colors[y * w + x] = maskColor(mask[at]);
 					}
 				}
-				draw(px, layer, colors, w, h, x0, y0, size >= 300 ? 2 : 1, view, outline);
+				outline(px, layer, colors, w, h, size >= 300 ? 2 : 1);
 				if (size * zoom / loaded.mask.getWidth() >= GRID_PX) {
 					for (int y = 0; y < h; y++) {
 						for (int x = 0; x < w; x++) {
@@ -1273,38 +1257,17 @@ class TileWindow {
 	}
 
 	/**
-	 * Draw the layers on a picture.
+	 * Outline what is masked on a picture. The tissue under it stays as it is.
 	 *
 	 * @param layer the {@link Layer} of every pixel, by its ordinal
 	 * @param maskColors the {@link #maskColor(int)} of every pixel
-	 * @param x0 where the left of the pixels is on the whole picture, so that stripes line up
-	 * @param y0 where their top is
 	 * @param d width of the lines
 	 */
-	private static void draw(int[] px, int[] layer, int[] maskColors, int w, int h, int x0, int y0, int d, View view,
-			boolean outline) {
+	private static void outline(int[] px, int[] layer, int[] maskColors, int w, int h, int d) {
 		int masked = Layer.MASKED.ordinal();
 		for (int i = 0; i < px.length; i++) {
-			int x = i % w;
-			int y = i / w;
-			int c = layer[i];
-			int rgb = px[i];
-			switch (view) {
-				case KEPT -> {
-					if (c == masked) {
-						rgb = mix(grey(rgb), 0xFFFFFF, 0.55);
-						if ((x + x0 + y + y0) / (3 * d) % 3 == 0)
-							rgb = mix(rgb, maskColors[i], 0.55);
-						if (isEdge(layer, w, h, x, y, d))
-							rgb = maskColors[i];
-					}
-				}
-				default -> {
-					if (outline && c == masked && isEdge(layer, w, h, x, y, d))
-						rgb = maskColors[i];
-				}
-			}
-			px[i] = rgb;
+			if (layer[i] == masked && isEdge(layer, w, h, i % w, i / w, d))
+				px[i] = maskColors[i];
 		}
 	}
 
@@ -1320,11 +1283,6 @@ class TileWindow {
 		for (int shift = 16; shift >= 0; shift -= 8)
 			out = out << 8 | (int)Math.round((rgb >> shift & 0xFF) * (1 - amount) + (color >> shift & 0xFF) * amount);
 		return out;
-	}
-
-	private static int grey(int rgb) {
-		int v = (int)(0.3 * (rgb >> 16 & 0xFF) + 0.59 * (rgb >> 8 & 0xFF) + 0.11 * (rgb & 0xFF));
-		return v << 16 | v << 8 | v;
 	}
 
 	private static int darker(int rgb) {
@@ -1518,7 +1476,6 @@ class TileWindow {
 				undo.removeLast();
 			drawValue = tool == Tool.ERASE || e.getButton() == MouseButton.SECONDARY ? 0 : mark();
 			drawing = true;
-			outlined = true;
 			// Once in full: the marks may have been hidden, or those of the rules
 			refreshLarge();
 			stroke(e);
@@ -1684,7 +1641,6 @@ class TileWindow {
 			return;
 		loaded.mask = undo.pop();
 		hidden = false;
-		outlined = true;
 		saveMask();
 		refresh();
 	}
@@ -1696,7 +1652,6 @@ class TileWindow {
 		loaded.mask = copy(loaded.rules);
 		mine.set(true);
 		hidden = false;
-		outlined = true;
 		store(null);
 		refresh();
 	}
@@ -1718,7 +1673,6 @@ class TileWindow {
 		loaded.mask = mask;
 		mine.set(true);
 		hidden = false;
-		outlined = true;
 		saveMask();
 		refresh();
 	}

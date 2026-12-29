@@ -122,9 +122,10 @@ of the slide opened last. Stop at any time: it goes on where you left off.
 - **Tools**: the wand (`W`) is chosen at first: like QuPath's own, it selects what looks alike around the mouse as you
   click or drag. There is also a pen (`P`) and an eraser (`E`), and the right button always erases. `Ctrl` and
   scrolling changes the size, which is a size on screen: zoomed in, the tools are finer. `Ctrl+Z` undoes.
-- **Pictures**: the large one, where you draw, shows **Marks** (masked parts greyed with stripes in the colour of
-  their kind), **Raw**, **Final** or **Colour change**; the left and right arrow keys go
-  through them. Holding `V` hides the marks and holding `Space` shows the raw tile. Below it, a bar and its key show how much of the tile is what, then the raw
+- **Pictures**: the large one, where you draw, shows **Raw** or **Final**; the left and right arrow keys switch.
+  What is masked is outlined on both, in the colour of its kind, and the tissue under it stays visible. `X` switches
+  between the rules' marks and yours. Holding `V` hides the outlines and holding `Space` shows the raw tile.
+  Below it, a bar and its key show how much of the tile is what, then the raw
   tile and the final ones of the rules and of your marks: click one to see it large.
 - **Around this tile**: on the right, the 5 by 5 tiles around it or the whole slide, with a box on the tile.
 - **Why**: on the right, the result, why in one sentence, and every check with a limit: its value, a bar with a mark
