@@ -109,7 +109,8 @@ pen and fold marks as tissue, so update them before opening such marks. Whether 
 `min_tissue_after_masking` in the config, and shows as you draw. Blurred tiles stay dropped, whatever you mark.
 
 A tile opens on the rules' marks. `Enter` (or `M`) there says the rules are right and saves their marks as yours. If
-they aren't, press `X` or start drawing: your marks start from nothing, and `Enter` saves them. The button says which
+they aren't, start drawing to fix them: your marks start as the rules'. Or press `X` first to mark the tile from nothing.
+`Enter` then saves your marks. The button says which
 it will do. A tile you checked before opens on your marks. `Enter` goes to the next tile; `Backspace` goes back to the
 last one. The up and down arrow keys move without checking the tile. Checked tiles get a green corner on the slide.
 
@@ -133,7 +134,7 @@ of the slide opened last. Stop at any time: it goes on where you left off.
 - **Why**: on the right, the result, why in one sentence, and every check with a limit: its value, a bar with a mark
   at the limit, and a tick or cross. Measurements without a limit are listed below them.
 - **Fixing**: drag on the picture to draw. **Copy rules** starts your marks from what the rules marked,
-  **Clear all** removes yours, **Forget** makes the tile unchecked again, and **Fill tile** marks all tissue as the chosen kind, such as a tile that is
+  **Clear all** removes yours, and **Fill tile** marks all tissue as the chosen kind, such as a tile that is
   lightly tinted with pen all over.
 
 Everything is saved at once, in the slide's `my-work.zip` (or `corrections/` in the old layout). Back the marks up:

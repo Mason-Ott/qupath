@@ -207,8 +207,8 @@ class TileWindow {
 	/** The thresholds the user is trying on the slide, or null if they are the config's. */
 	private Decisions tried;
 	private final VBox drawTools = new VBox(8);
-	private final Label rulesNote = new Label("This is what the rules mark. If it is right, press Enter. If not, press X "
-			+ "or start drawing to mark it yourself, from nothing.");
+	private final Label rulesNote = new Label("This is what the rules mark. If it is right, press Enter. To fix it, draw: your "
+			+ "marks start as these. Press X to mark it from nothing.");
 	private final Button done = new Button();
 	private final Stage stage = new Stage();
 	private final ExecutorService pool = Executors.newSingleThreadExecutor(
@@ -663,8 +663,7 @@ class TileWindow {
 		size.setAlignment(Pos.CENTER_LEFT);
 		help.setWrapText(true);
 		drawTools.getChildren().setAll(new HBox(6, blackPen, colouredPen, fold), new HBox(6, nonTissue), row, size, help,
-				new HBox(6, hide, button("Undo", "Ctrl+Z", this::undo),
-						button("Forget", "Remove your marks: the tile counts as not checked", this::forgetMask)),
+				new HBox(6, hide, button("Undo", "Ctrl+Z", this::undo)),
 				new HBox(6, button("Copy rules", "Start from what the rules marked", this::copyRules),
 						button("Clear all", "Remove every mark, to start from nothing", this::clearMask),
 						button("Fill tile", "Mark all tissue as the chosen kind", this::fillMask)));
@@ -1425,8 +1424,8 @@ class TileWindow {
 			return;
 		var yours = corrected(review, current, loaded.finalTile, loaded.small, loaded.rules, loaded.mask);
 		results.getChildren().setAll(
-				result("Rules give", loaded.finalTile, shown == View.FINAL && !mine.get(), () -> showFinal(false)),
-				result("Yours give", yours, shown == View.FINAL && mine.get(), () -> showFinal(true)));
+				result("Rules", loaded.finalTile, shown == View.FINAL && !mine.get(), () -> showFinal(false)),
+				result("Mine", yours, shown == View.FINAL && mine.get(), () -> showFinal(true)));
 	}
 
 	private void showFinal(boolean own) {
@@ -1486,6 +1485,9 @@ class TileWindow {
 			moveCursor(e);
 			if (panning || drawing || !canDraw())
 				return;
+			// Drawing on the rules' marks fixes them. Marks the user has saved are never replaced by this
+			if (!mine.get() && !corrections.hasMask(current))
+				loaded.mask = copy(loaded.rules);
 			mine.set(true);
 			hidden = false;
 			undo.push(copy(loaded.mask));
@@ -1659,17 +1661,6 @@ class TileWindow {
 		loaded.mask = undo.pop();
 		hidden = false;
 		saveMask();
-		refresh();
-	}
-
-	private void forgetMask() {
-		if (loaded == null || loaded.mask == null)
-			return;
-		undo.push(copy(loaded.mask));
-		loaded.mask = blank(loaded.found);
-		loaded.checked = false;
-		hidden = false;
-		store(null);
 		refresh();
 	}
 
