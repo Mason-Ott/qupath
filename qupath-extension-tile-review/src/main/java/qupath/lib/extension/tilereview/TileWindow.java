@@ -91,6 +91,9 @@ class TileWindow {
 	private static final String CAPTION_STYLE = "-fx-text-fill: white; -fx-background-color: rgba(20,20,20,0.75); "
 			+ "-fx-padding: 4 9 4 9; -fx-background-radius: 10; -fx-font-weight: bold;";
 	private static final String OK = "#1e9e62";
+	/** The colour of the button that saves the user's own marks. */
+	private static final String OWN = "#2b6cb0";
+	private static final String NEXT = "Next tile   \u23CE";
 	private static final String FAILED = "#d64545";
 
 	private enum Tool {
@@ -168,8 +171,10 @@ class TileWindow {
 		BufferedImage full;
 		/** What preprocessing found: ink, blood and glass. */
 		BufferedImage found;
-		/** The marks (see {@link Corrections}): the user's if there are any, otherwise the rules'. */
+		/** The user's marks (see {@link Corrections}), none until they make some. */
 		BufferedImage mask;
+		/** Whether the user had saved marks for the tile when it was opened. */
+		boolean checked;
 		/** What the rules mark. */
 		BufferedImage rules;
 		BufferedImage finalTile;
@@ -202,7 +207,9 @@ class TileWindow {
 	/** The thresholds the user is trying on the slide, or null if they are the config's. */
 	private Decisions tried;
 	private final VBox drawTools = new VBox(8);
-	private final Label rulesNote = new Label("This is what the rules mark. Press X, or start drawing, to go back to yours.");
+	private final Label rulesNote = new Label("This is what the rules mark. If it is right, press Enter. If not, press X "
+			+ "or start drawing to mark it yourself, from nothing.");
+	private final Button done = new Button();
 	private final Stage stage = new Stage();
 	private final ExecutorService pool = Executors.newSingleThreadExecutor(
 			ThreadTools.createThreadFactory("tile-review-window-", true));
@@ -359,10 +366,12 @@ class TileWindow {
 		scroll.setFocusTraversable(false);
 		scroll.setStyle("-fx-background-color: transparent;");
 
-		var done = button("Looks right \u2014 next tile   \u23CE", "Enter. Keeps the marks as they are, changed or not",
-				this::done);
+		done.setText(NEXT);
+		done.setTooltip(new Tooltip("Enter. Saves the marks shown, those of the rules or yours"));
+		done.setFocusTraversable(false);
+		done.setOnAction(e -> done());
 		done.setMaxWidth(Double.MAX_VALUE);
-		done.setStyle("-fx-font-size: 1.15em; -fx-font-weight: bold; -fx-base: " + OK + "; -fx-padding: 9;");
+		styleDone(OK);
 		var right = new BorderPane(scroll);
 		right.setBottom(done);
 		BorderPane.setMargin(done, new Insets(8, 14, 10, 4));
@@ -654,8 +663,9 @@ class TileWindow {
 		size.setAlignment(Pos.CENTER_LEFT);
 		help.setWrapText(true);
 		drawTools.getChildren().setAll(new HBox(6, blackPen, colouredPen, fold), new HBox(6, nonTissue), row, size, help,
-				new HBox(6, hide, button("Undo", "Ctrl+Z", this::undo)),
-				new HBox(6, button("Reset to rules", "Back to what the rules marked", this::resetMask),
+				new HBox(6, hide, button("Undo", "Ctrl+Z", this::undo),
+						button("Forget", "Remove your marks: the tile counts as not checked", this::forgetMask)),
+				new HBox(6, button("Copy rules", "Start from what the rules marked", this::copyRules),
 						button("Clear all", "Remove every mark, to start from nothing", this::clearMask),
 						button("Fill tile", "Mark all tissue as the chosen kind", this::fillMask)));
 		hide.setFocusTraversable(false);
@@ -853,9 +863,13 @@ class TileWindow {
 					result.rules = markedByRules(review, result.found);
 					result.small = scale(result.raw, result.finalTile.getWidth());
 					result.mask = corrections == null ? null : corrections.readMask(tile);
-					if (result.mask == null || result.mask.getWidth() != result.found.getWidth()
-							|| result.mask.getHeight() != result.found.getHeight())
-						result.mask = copy(result.rules);
+					if (result.mask != null && (result.mask.getWidth() != result.found.getWidth()
+							|| result.mask.getHeight() != result.found.getHeight()))
+						result.mask = null;
+					result.checked = result.mask != null;
+					// The user's marks start from nothing
+					if (result.mask == null)
+						result.mask = blank(result.found);
 				}
 			} catch (IOException | RuntimeException e) {
 				logger.warn("Could not load tile {}", tile.key(), e);
@@ -872,6 +886,9 @@ class TileWindow {
 					details.setVisible(true);
 					return;
 				}
+				// A tile not checked yet opens on the rules' marks, a checked one on the user's
+				if (corrections != null && result.mask != null)
+					mine.set(result.checked);
 				loaded = result;
 				maskTools.setVisible(corrections != null && result.mask != null);
 				cursor.setVisible(false);
@@ -1335,6 +1352,7 @@ class TileWindow {
 		refreshLarge();
 		refreshBar();
 		refreshResults();
+		describeDone();
 	}
 
 	/** A part of the tile, as the bar and the key below it show it. */
@@ -1644,20 +1662,29 @@ class TileWindow {
 		refresh();
 	}
 
-	private void resetMask() {
+	private void forgetMask() {
 		if (loaded == null || loaded.mask == null)
 			return;
 		undo.push(copy(loaded.mask));
-		loaded.mask = copy(loaded.rules);
-		mine.set(true);
+		loaded.mask = blank(loaded.found);
+		loaded.checked = false;
 		hidden = false;
 		store(null);
 		refresh();
 	}
 
+	private void copyRules() {
+		if (loaded != null && loaded.rules != null)
+			replaceMask(copy(loaded.rules));
+	}
+
+	private static BufferedImage blank(BufferedImage like) {
+		return new BufferedImage(like.getWidth(), like.getHeight(), BufferedImage.TYPE_BYTE_GRAY);
+	}
+
 	private void clearMask() {
-		replaceMask(new BufferedImage(loaded == null ? 1 : loaded.found.getWidth(),
-				loaded == null ? 1 : loaded.found.getHeight(), BufferedImage.TYPE_BYTE_GRAY));
+		if (loaded != null && loaded.found != null)
+			replaceMask(blank(loaded.found));
 	}
 
 	private void fillMask() {
@@ -1688,14 +1715,47 @@ class TileWindow {
 		return out;
 	}
 
-	/** Save the marks as they are, changed or not, and go on. Without marks (an empty tile), just go on. */
+	/** Save the marks shown, the rules' or the user's, and go on. Without marks (an empty tile), just go on. */
 	private void done() {
 		if (current == null || drawing || loaded == null)
 			return;
 		if (!maskTools.isVisible())
 			owner.step(1);
-		else if (saveMask())
+		else if (mine.get() ? saveMask() : acceptRules())
 			owner.done();
+	}
+
+	/** Take the rules' marks as the user's. They replace any the user had. */
+	private boolean acceptRules() {
+		if (loaded == null || loaded.rules == null)
+			return false;
+		loaded.mask = copy(loaded.rules);
+		return saveMask();
+	}
+
+	private void describeDone() {
+		if (loaded == null || loaded.mask == null || !maskTools.isVisible()) {
+			done.setText(NEXT);
+			styleDone(OK);
+			return;
+		}
+		var what = !mine.get() ? "Rules look right" : isBlank(loaded.mask) ? "Nothing to mask" : "Save my marks";
+		done.setText(what + " \u2014 next tile   \u23CE");
+		styleDone(mine.get() ? OWN : OK);
+	}
+
+	private void styleDone(String colour) {
+		done.setStyle("-fx-font-size: 1.15em; -fx-font-weight: bold; -fx-base: " + colour + "; -fx-padding: 9;");
+	}
+
+	private static boolean isBlank(BufferedImage mask) {
+		for (int y = 0; y < mask.getHeight(); y++) {
+			for (int x = 0; x < mask.getWidth(); x++) {
+				if (mask.getRaster().getSample(x, y, 0) != 0)
+					return false;
+			}
+		}
+		return true;
 	}
 
 	private boolean saveMask() {

@@ -530,7 +530,7 @@ class ReviewPane {
 				{"In the tile window", ""},
 				{"Left, right", "Change the picture"},
 				{"Up, down", "Previous and next tile"},
-				{"Enter or M", "The marks are right: next tile"},
+				{"Enter or M", "Save the marks shown, the rules' or yours: next tile"},
 				{"Backspace", "Back to the last tile"},
 				{"B, C, F", "Mark as black pen, coloured pen, fold"},
 				{"N", "Mark as other not tissue"},
@@ -1672,7 +1672,7 @@ class ReviewPane {
 		var text = String.format("%,d tiles checked on this slide.", corrections.count());
 		if (!checking.isEmpty()) {
 			long done = checking.stream().filter(corrections::hasMask).count();
-			text = String.format("%s: %d of %d done. Correct the marks, then press Enter.",
+			text = String.format("%s: %d of %d done. Press Enter if the rules are right, or mark it yourself.",
 					doingTodo ? "Listed tiles of this slide" : "Random check", done, checking.size());
 		}
 		checked.setText(text);
